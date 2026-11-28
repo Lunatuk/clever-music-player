@@ -374,7 +374,8 @@ final class PlaybackQueueService {
         _emit(_state.copyWith(playbackContext: nextContext));
       });
 
-  Future<void> addToQueue(Track track) => _operations.run(() async {
+  Future<void> addToQueue(Track track, {bool playNext = false}) =>
+      _operations.run(() async {
         if (_isDisposed) {
           return;
         }
@@ -393,11 +394,29 @@ final class PlaybackQueueService {
         // restarts until playlist or durable queue semantics are introduced.
         _emit(
           _state.copyWith(
-            manualQueue: [..._state.manualQueue, playableTrack],
+            manualQueue: playNext
+                ? [playableTrack, ..._state.manualQueue]
+                : [..._state.manualQueue, playableTrack],
             lastError: null,
           ),
         );
       });
+
+  void moveQueuedTrack(int index, int destination) {
+    final current = _state.manualQueue;
+    if (_isDisposed ||
+        index == destination ||
+        index < 0 ||
+        index >= current.length ||
+        destination < 0 ||
+        destination >= current.length) {
+      return;
+    }
+    final queue = current.toList(growable: true);
+    final track = queue.removeAt(index);
+    queue.insert(destination, track);
+    _emit(_state.copyWith(manualQueue: queue, lastError: null));
+  }
 
   void removeQueuedTrack(int index) {
     if (_isDisposed || index < 0 || index >= _state.manualQueue.length) {
@@ -421,9 +440,14 @@ final class PlaybackQueueService {
       return;
     }
 
+    final selected = _state.manualQueue[index];
+    bool isStillSelected() =>
+        index < _state.manualQueue.length &&
+        identical(_state.manualQueue[index], selected);
     await _runNextTransition(() async {
+      if (!isStillSelected()) return;
       await _recordSkipIfNeeded(_playerService.state);
-      await _playQueuedTrackAt(index);
+      if (isStillSelected()) await _playQueuedTrackAt(index);
     }, userInitiated: true);
   }
 

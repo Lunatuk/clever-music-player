@@ -16,6 +16,7 @@ import '../ui/library/track_variants_dialog.dart';
 import '../ui/track_metadata_subtitle.dart';
 import '../domain/models/track.dart';
 import '../domain/models/track_user_state.dart';
+import '../domain/repositories/playlist_repository.dart';
 import '../domain/repositories/track_repository.dart';
 import '../domain/repositories/track_user_state_repository.dart';
 import '../library/artwork_cache_service.dart';
@@ -34,6 +35,8 @@ import 'audio_documents.dart';
 import 'android_media_controls.dart';
 import 'android_folder_bookmarks.dart';
 import 'android_folders_screen.dart';
+import 'android_playlists_screen.dart';
+import 'android_queue_screen.dart';
 import 'drift_android_folder_library.dart';
 import 'android_yandex_settings_screen.dart';
 
@@ -156,6 +159,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
                 libraryVariants: widget.dependencies.libraryVariants,
                 feedbackRepository:
                     widget.dependencies.repositories.trackUserState,
+                playlists: widget.dependencies.repositories.playlists,
                 queue: widget.dependencies.playbackQueue,
                 compareAudio: widget.dependencies.audioComparison == null
                     ? null
@@ -205,6 +209,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.appearance,
       this.libraryVariants,
       this.feedbackRepository,
+      this.playlists,
       this.queue,
       this.compareAudio});
   final AppearanceController? appearance;
@@ -217,6 +222,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
   final Future<void> Function()? stop;
   final LibraryVariantRepository? libraryVariants;
   final TrackUserStateRepository? feedbackRepository;
+  final PlaylistRepository? playlists;
   final PlaybackQueueService? queue;
   final Future<void> Function(BuildContext, String, LibraryVariantEvidence)?
       compareAudio;
@@ -233,6 +239,8 @@ enum _FeedbackFilter {
   final String label;
   final TrackFeedback? feedback;
 }
+
+enum _TrackAction { like, dislike, playNext, queue, playlist }
 
 TrackFeedback? _visibleFeedback(TrackUserState? state) {
   if (state?.isHidden == true) return TrackFeedback.dislike;
@@ -346,12 +354,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     }
   }
 
-  Widget _feedbackButton(Track track, TrackFeedback? feedback,
+  Widget _trackActions(Track track, TrackFeedback? feedback,
       {bool nowPlaying = false}) {
     final queue = widget.queue;
     if (queue == null || track.id == null) return const SizedBox.shrink();
-    return PopupMenuButton<TrackFeedback>(
-      tooltip: nowPlaying ? 'Оценка текущего трека' : 'Оценка трека',
+    final playlists = widget.playlists;
+    return PopupMenuButton<_TrackAction>(
+      tooltip: nowPlaying ? 'Действия с текущим треком' : 'Действия с треком',
       icon: Icon(switch (feedback) {
         TrackFeedback.like => Icons.favorite_rounded,
         TrackFeedback.dislike => Icons.thumb_down_rounded,
@@ -359,28 +368,48 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       }),
       onSelected: (value) => _command(() async {
         switch (value) {
-          case TrackFeedback.like:
+          case _TrackAction.like:
             await queue.toggleLike(track);
-          case TrackFeedback.dislike:
+          case _TrackAction.dislike:
             await queue.toggleDislike(track);
+          case _TrackAction.playNext || _TrackAction.queue:
+            await queue.addToQueue(track,
+                playNext: value == _TrackAction.playNext);
+          case _TrackAction.playlist:
+            await addAndroidTrackToPlaylist(context, playlists!, track);
+            return;
         }
         if (queue.state.lastError != null) {
-          throw StateError('Оценка трека не была сохранена.');
+          throw StateError('Действие с треком не выполнено.');
+        }
+        if (mounted &&
+            (value == _TrackAction.playNext || value == _TrackAction.queue)) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(const SnackBar(content: Text('Трек в очереди')));
         }
       }),
       itemBuilder: (_) => [
         PopupMenuItem(
-          value: TrackFeedback.like,
+          value: _TrackAction.like,
           child: Text(feedback == TrackFeedback.like
               ? 'Убрать из избранного'
               : 'В избранное'),
         ),
         PopupMenuItem(
-          value: TrackFeedback.dislike,
+          value: _TrackAction.dislike,
           child: Text(feedback == TrackFeedback.dislike
               ? 'Убрать дизлайк'
               : 'Не нравится'),
         ),
+        if (playlists != null) ...const [
+          PopupMenuItem(
+              value: _TrackAction.playNext, child: Text('Включить следующим')),
+          PopupMenuItem(
+              value: _TrackAction.queue, child: Text('В конец очереди')),
+          PopupMenuItem(
+              value: _TrackAction.playlist, child: Text('Добавить в плейлист')),
+        ],
       ],
     );
   }
@@ -396,7 +425,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
         final feedback = state.currentTrack?.id == track.id
             ? _visibleFeedback(state.currentTrackUserState)
             : null;
-        return _feedbackButton(track, feedback, nowPlaying: true);
+        return _trackActions(track, feedback, nowPlaying: true);
       },
     );
   }
@@ -528,6 +557,33 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
         body: SafeArea(
             top: false,
             child: Column(children: [
+              if (widget.playlists != null &&
+                  widget.queue != null &&
+                  MediaQuery.viewInsetsOf(context).bottom == 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(children: [
+                    Expanded(
+                        child: TextButton.icon(
+                            onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                    builder: (_) => AndroidPlaylistsScreen(
+                                        repository: widget.playlists!,
+                                        queue: widget.queue!))),
+                            icon: const Icon(Icons.library_music_outlined),
+                            label: const Text('Плейлисты',
+                                maxLines: 1, overflow: TextOverflow.ellipsis))),
+                    Expanded(
+                        child: TextButton.icon(
+                            onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                    builder: (_) => AndroidQueueScreen(
+                                        queue: widget.queue!))),
+                            icon: const Icon(Icons.queue_music_rounded),
+                            label: const Text('Очередь',
+                                maxLines: 1, overflow: TextOverflow.ellipsis))),
+                  ]),
+                ),
               Padding(
                   padding: EdgeInsets.fromLTRB(
                       16,
@@ -585,7 +641,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                         icon: const Icon(Icons.compare_arrows),
                       ),
                   ])),
-              if (widget.feedbackRepository != null)
+              if (widget.feedbackRepository != null &&
+                  MediaQuery.viewInsetsOf(context).bottom == 0)
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -778,7 +835,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                                                           .textTheme
                                                           .labelSmall)),
                                               if (widget.queue != null)
-                                                _feedbackButton(
+                                                _trackActions(
                                                     track, feedback[track.id]),
                                             ],
                                           ),

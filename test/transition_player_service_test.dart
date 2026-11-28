@@ -483,6 +483,24 @@ void main() {
     expect(await f.starts(f.c), 1);
   });
 
+  test('moving the queue head prepares the new first track before crossing',
+      () async {
+    await f.library();
+    await f.queue.addToQueue(f.b);
+    await f.queue.addToQueue(f.c, playNext: true);
+    await until(() =>
+        f.second.setFilePaths.isNotEmpty &&
+        f.second.setFilePaths.last == f.c.filePath);
+
+    f.queue.moveQueuedTrack(0, 1);
+    await until(() => f.second.setFilePaths.last == f.b.filePath);
+    f.first.emitPosition(const Duration(seconds: 57));
+    await until(() => f.player.currentTrack == f.b);
+    expect(f.queue.state.manualQueue.single, f.c);
+    expect(await f.starts(f.c), 0);
+    expect(await f.starts(f.b), 1);
+  });
+
   test('repeat-one prepares same track as a separate listening session',
       () async {
     await f.library();

@@ -315,6 +315,33 @@ void main() {
     await player.dispose();
   });
 
+  test('queue prepends, moves duplicates and consumes the new head', () async {
+    final now = DateTime(2026);
+    final first = _track(id: 1, title: 'First', now: now);
+    final second = _track(id: 2, title: 'Second', now: now);
+    final player = _FakePlayerService();
+    final queue = _queue(
+      player: player,
+      tracks: _FakeTrackRepository([first, second]),
+      now: now,
+    );
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+
+    await queue.addToQueue(first);
+    await queue.addToQueue(second, playNext: true);
+    await queue.addToQueue(first);
+    expect(queue.state.manualQueue.map((track) => track.id), [2, 1, 1]);
+    queue.moveQueuedTrack(0, 1);
+    queue.moveQueuedTrack(1, 3);
+    expect(queue.state.manualQueue.map((track) => track.id), [1, 2, 1]);
+    expect(player.playedTracks, isEmpty);
+
+    await queue.next();
+    expect(player.playedTracks.single.id, 1);
+    expect(queue.state.manualQueue.map((track) => track.id), [2, 1]);
+  });
+
   test('next plays first manual queued track before Smart Wave', () async {
     final now = DateTime(2026);
     final current = _track(id: 1, title: 'Current', artist: 'A', now: now);

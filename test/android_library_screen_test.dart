@@ -11,6 +11,7 @@ import 'package:clever_music_player/src/library/artwork_cache_service.dart';
 import 'package:clever_music_player/src/library/library_track_variants.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
 import 'package:clever_music_player/src/queue/playback_queue_service.dart';
+import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:clever_music_player/src/ui/design_preview/design_preview_screen.dart';
 import 'package:drift/native.dart';
@@ -55,7 +56,7 @@ void main() {
 
     final ratedRow = find.widgetWithText(ListTile, 'Rated');
     await tester.tap(find.descendant(
-        of: ratedRow, matching: find.byTooltip('Оценка трека')));
+        of: ratedRow, matching: find.byTooltip('Действия с треком')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('В избранное'));
     await tester.pumpAndSettle();
@@ -67,10 +68,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(f.lastContext?.map((t) => t.id), [rated.id]);
     expect(queue.state.isCurrentTrackLiked, isTrue);
-    await tester.tap(find.byTooltip('Оценка текущего трека'));
+    await tester.tap(find.byTooltip('Действия с текущим треком'));
     await tester.pumpAndSettle();
-    await tester
-        .tap(find.widgetWithText(PopupMenuItem<TrackFeedback>, 'Не нравится'));
+    await tester.tap(find.text('Не нравится').last);
     await tester.pumpAndSettle();
     expect(find.text('В избранном пока пусто'), findsOneWidget);
     expect(f.player.currentTrack?.id, rated.id);
@@ -83,7 +83,7 @@ void main() {
     expect(ratedRow, findsOneWidget);
     expect(queue.state.isCurrentTrackDisliked, isTrue);
     await tester.tap(find.descendant(
-        of: ratedRow, matching: find.byTooltip('Оценка трека')));
+        of: ratedRow, matching: find.byTooltip('Действия с треком')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Убрать дизлайк'));
     await tester.pumpAndSettle();
@@ -91,6 +91,111 @@ void main() {
     expect(queue.state.isCurrentTrackDisliked, isFalse);
     expect(f.player.isPlaying, isTrue);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('phone creates, edits, plays and deletes a local playlist',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = await f.seedTracks(['Первый трек', 'Второй трек']);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester
+        .pumpWidget(f.app(library: tracks, queue: queue, showManagement: true));
+    await tester.pumpAndSettle();
+
+    await _pickTrackAction(
+        tester, 'Первый трек', 'Действия с треком', 'Добавить в плейлист');
+    await tester.tap(find.text('Новый плейлист'));
+    await tester.pumpAndSettle();
+    await _enterPlaylistName(tester, '  В дорогу  ');
+    await _pickTrackAction(
+        tester, 'Второй трек', 'Действия с треком', 'Добавить в плейлист');
+    await tester.tap(find.text('В дорогу'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Плейлисты'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 трека'), findsOneWidget);
+    await tester.tap(find.text('В дорогу'));
+    await tester.pumpAndSettle();
+    await _pickTrackAction(
+        tester, 'Второй трек', 'Действия с треком плейлиста', 'Поднять выше');
+    expect(tester.getTopLeft(find.text('Второй трек')).dy,
+        lessThan(tester.getTopLeft(find.text('Первый трек')).dy));
+    await tester.tap(find.byTooltip('Воспроизвести плейлист'));
+    await tester.pumpAndSettle();
+    expect(queue.state.activeSource, PlaybackSource.playlist);
+    expect(queue.state.currentTrack?.id, tracks[1].id);
+    expect(queue.state.playbackContext.tracks.map((t) => t.id),
+        [tracks[1].id, tracks[0].id]);
+
+    await _pickTrackAction(tester, 'Второй трек', 'Действия с треком плейлиста',
+        'Убрать из плейлиста');
+    expect(find.text('Второй трек'), findsNothing);
+    expect(f.player.currentTrack?.id, tracks[1].id);
+    expect(f.player.isPlaying, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _pickTrackAction(
+        tester, 'В дорогу', 'Действия с плейлистом', 'Переименовать');
+    await _enterPlaylistName(tester, 'В поездку');
+    expect(find.text('В поездку'), findsOneWidget);
+    expect(find.text('1 трек'), findsOneWidget);
+    await _pickTrackAction(
+        tester, 'В поездку', 'Действия с плейлистом', 'Удалить плейлист');
+    await tester.tap(find.text('Удалить'));
+    await tester.pumpAndSettle();
+    expect(find.text('В поездку'), findsNothing);
+    expect(await f.repositories.tracks.findById(tracks[1].id!), isNotNull);
+    expect(f.player.isPlaying, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('phone reorders and plays the manual queue during playback',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = await f.seedTracks(['Альфа', 'Бета', 'Гамма']);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester
+        .pumpWidget(f.app(library: tracks, queue: queue, showManagement: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Альфа'));
+    await tester.pumpAndSettle();
+    await _pickTrackAction(
+        tester, 'Бета', 'Действия с треком', 'В конец очереди');
+    await _pickTrackAction(
+        tester, 'Гамма', 'Действия с треком', 'Включить следующим');
+    expect(
+        queue.state.manualQueue.map((t) => t.id), [tracks[2].id, tracks[1].id]);
+
+    await tester.tap(find.text('Очередь'));
+    await tester.pumpAndSettle();
+    await _pickTrackAction(
+        tester, 'Бета', 'Действия с треком очереди', 'Поднять выше');
+    expect(
+        queue.state.manualQueue.map((t) => t.id), [tracks[1].id, tracks[2].id]);
+    await _pickTrackAction(
+        tester, 'Бета', 'Действия с треком очереди', 'Воспроизвести сейчас');
+    expect(queue.state.currentTrack?.id, tracks[1].id);
+    expect(queue.state.manualQueue.single.id, tracks[2].id);
+    await tester.tap(find.byTooltip('Очистить очередь'));
+    await tester.pumpAndSettle();
+    expect(queue.state.manualQueue, isEmpty);
+    expect(f.player.isPlaying, isTrue);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
@@ -322,8 +427,16 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final f = _Fixture();
     addTearDown(f.close);
-    await f.player.playTrack(f.track);
-    await tester.pumpWidget(f.app(textScale: 2, keyboard: 220));
+    final tracks = await f.seedTracks(['Тестовый трек']);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await queue.playTrackManually(tracks.single);
+    await tester.pumpWidget(f.app(
+        textScale: 2,
+        keyboard: 220,
+        library: tracks,
+        queue: queue,
+        showManagement: true));
     await tester.pumpAndSettle();
     await tester.enterText(
         find.byKey(const ValueKey('android-library-search')), 'Тест');
@@ -331,7 +444,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(f.player.isPlaying, isTrue);
     expect(find.byTooltip('Пауза'), findsNothing);
+    expect(find.text('Плейлисты'), findsNothing);
     await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
   });
   testWidgets(
       'design gallery opens from About while real playback and search survive',
@@ -572,6 +687,22 @@ void main() {
   }
 }
 
+Future<void> _pickTrackAction(
+    WidgetTester tester, String row, String tooltip, String action) async {
+  await tester.tap(find.descendant(
+      of: find.widgetWithText(ListTile, row),
+      matching: find.byTooltip(tooltip)));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(action));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _enterPlaylistName(WidgetTester tester, String name) async {
+  await tester.enterText(find.byType(TextFormField), name);
+  await tester.tap(find.text('Сохранить'));
+  await tester.pumpAndSettle();
+}
+
 final class _Fixture {
   _Fixture() {
     importer = AndroidImportController(
@@ -584,6 +715,8 @@ final class _Fixture {
         playbackEvents: DriftRepositories(database).playbackEvents);
   }
   final database = AppDatabase(NativeDatabase.memory());
+  late final repositories =
+      DriftRepositories(database, shareDocumentFeedback: true);
   final engine = TestAudioEngine();
   final documents = _Documents();
   late final AndroidImportController importer;
@@ -597,12 +730,36 @@ final class _Fixture {
       duration: const Duration(minutes: 1),
       addedAt: DateTime(2026),
       updatedAt: DateTime(2026));
+
+  Future<List<Track>> seedTracks(List<String> titles) async {
+    final result = <Track>[];
+    for (var index = 0; index < titles.length; index++) {
+      final item = track.copyWith(
+          title: titles[index], filePath: 'content://music.test/track-$index');
+      result
+          .add(item.copyWith(id: await repositories.tracks.upsertTrack(item)));
+    }
+    return result;
+  }
+
+  PlaybackQueueService createQueue() => PlaybackQueueService(
+        playerService: player,
+        tracks: repositories.tracks,
+        trackUserState: repositories.trackUserState,
+        playbackEvents: repositories.playbackEvents,
+        recommendationService: RecommendationService(
+            tracks: repositories.tracks,
+            trackUserState: repositories.trackUserState,
+            playbackEvents: repositories.playbackEvents),
+      );
+
   Widget app(
           {double textScale = 1,
           List<Track>? library,
           Stream<List<Track>>? stream,
           LibraryVariantRepository? variants,
           PlaybackQueueService? queue,
+          bool showManagement = false,
           double keyboard = 0}) =>
       MaterialApp(
         theme: ThemeData(useMaterial3: true, brightness: Brightness.dark),
@@ -616,6 +773,7 @@ final class _Fixture {
             tracks: stream ?? Stream.value(library ?? [track]),
             libraryVariants: variants,
             queue: queue,
+            playlists: showManagement ? repositories.playlists : null,
             feedbackRepository: queue == null
                 ? null
                 : DriftTrackUserStateRepository(database,
