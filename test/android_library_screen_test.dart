@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clever_music_player/src/android/android_import_controller.dart';
+import 'package:clever_music_player/src/android/android_now_playing_screen.dart';
 import 'package:clever_music_player/src/android/android_preview_app.dart';
 import 'package:clever_music_player/src/android/audio_documents.dart';
 import 'package:clever_music_player/src/data/drift/app_database.dart';
@@ -10,6 +11,7 @@ import 'package:clever_music_player/src/domain/repositories/track_repository.dar
 import 'package:clever_music_player/src/library/artwork_cache_service.dart';
 import 'package:clever_music_player/src/library/library_track_variants.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
+import 'package:clever_music_player/src/player/transition_player_service.dart';
 import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
@@ -22,6 +24,141 @@ import 'support/test_audio_engine.dart';
 import 'support/library_variant_repository_fake.dart';
 
 void main() {
+  testWidgets('full player shares the queue and commits a seek only on release',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = await f.seedTracks(['Альфа', 'Бета']);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester
+        .pumpWidget(f.app(library: tracks, queue: queue, showManagement: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Альфа'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Открыть полный плеер'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
+    expect(find.text('Альфа'), findsOneWidget);
+    expect(find.text('3:00'), findsOneWidget);
+    expect(f.engine.playCalls, 1);
+
+    final progress = find.descendant(
+        of: find.byKey(const ValueKey('android-now-playing-progress')),
+        matching: find.byType(Slider));
+    Slider seekBar() => tester.widget<Slider>(progress);
+    seekBar().onChangeStart!(0);
+    seekBar().onChanged!(42000);
+    f.engine.emitPosition(const Duration(seconds: 10));
+    await tester.pump();
+    expect(find.text('0:42'), findsOneWidget);
+    expect(f.engine.seekPositions, isEmpty);
+    seekBar().onChangeEnd!(42000);
+    await tester.pumpAndSettle();
+    expect(f.engine.seekPositions, [const Duration(seconds: 42)]);
+
+    await tester.tap(find.byTooltip('Пауза'));
+    await tester.pumpAndSettle();
+    expect(f.player.isPlaying, isFalse);
+    await tester.tap(find.byTooltip('Воспроизвести'));
+    await tester.pumpAndSettle();
+    expect(f.player.isPlaying, isTrue);
+
+    final oldSlider = seekBar();
+    oldSlider.onChangeStart!(42000);
+    oldSlider.onChanged!(90000);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Следующий трек'));
+    await tester.pumpAndSettle();
+    expect(find.text('Бета'), findsOneWidget);
+    oldSlider.onChangeEnd!(90000);
+    await tester.pumpAndSettle();
+    expect(f.engine.seekPositions, [const Duration(seconds: 42)]);
+
+    await tester.tap(find.byTooltip('Без повтора'));
+    await tester.pumpAndSettle();
+    expect(queue.state.repeatMode, PlaybackRepeatMode.playlist);
+    expect(find.byTooltip('Повторять медиатеку'), findsOneWidget);
+    await tester.tap(find.byTooltip('Действия с текущим треком'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('В избранное'));
+    await tester.pumpAndSettle();
+    expect(queue.state.isCurrentTrackLiked, isTrue);
+    await tester.tap(find.byTooltip('Открыть очередь'));
+    await tester.pumpAndSettle();
+    expect(find.text('Текущий трек'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Свернуть плеер'));
+    await tester.pumpAndSettle();
+    expect(f.player.currentTrack?.id, tracks[1].id);
+    expect(f.player.isPlaying, isTrue);
+    expect(find.byKey(const ValueKey('android-mini-player-progress')),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('full player settings store a transition while music plays',
+      (tester) async {
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final player = TransitionPlayerService(
+        first: f.player,
+        second: JustAudioPlayerService(
+            audioEngine: TestAudioEngine(),
+            isWindows: false,
+            playbackEvents: f.repositories.playbackEvents),
+        settings: f.repositories.settings);
+    addTearDown(player.dispose);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    final track = (await f
+            .seedTracks(['Трек с длинным названием для проверки компоновки']))
+        .single;
+    await player.playTrack(track);
+    await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!),
+        home: AndroidNowPlayingScreen(player: player, queue: queue)));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Переходы между треками'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('Переходы между треками'));
+    await tester.pumpAndSettle();
+    final settingsBar = find.byKey(const ValueKey('crossfade-duration-slider'));
+    await tester.ensureVisible(settingsBar);
+    await tester.pump();
+    final slider = tester.widget<Slider>(settingsBar);
+    slider.onChanged!(7);
+    expect(player.crossfadeDuration, const Duration(seconds: 3));
+    slider.onChangeEnd!(7);
+    await tester.pumpAndSettle();
+    expect(player.crossfadeDuration, const Duration(seconds: 7));
+    expect(
+        await f.repositories.settings
+            .readString('player.crossfadeMilliseconds'),
+        '7000');
+    expect(player.isPlaying, isTrue);
+    expect(player.currentTrack?.id, track.id);
+    expect(tester.takeException(), isNull);
+    Navigator.pop(tester.element(settingsBar));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
       'phone shares row and player ratings and keeps the filtered queue',
       (tester) async {

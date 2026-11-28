@@ -20,6 +20,8 @@ void main() {
     final slider = tester.widget<Slider>(
         find.byKey(const ValueKey('crossfade-duration-slider')));
     slider.onChanged!(0);
+    expect(transitions.crossfadeDuration, const Duration(seconds: 3));
+    slider.onChangeEnd!(0);
     await tester.pump();
     await tester.pump();
     expect(find.text('Плавный переход выключен'), findsOneWidget);
@@ -34,7 +36,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             body: PlaybackTransitionSettings(transitions: transitions))));
-    tester.widget<Slider>(find.byType(Slider)).onChanged!(5);
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    slider.onChanged!(5);
+    slider.onChangeEnd!(5);
     await tester.pump();
     await tester.pump();
     expect(

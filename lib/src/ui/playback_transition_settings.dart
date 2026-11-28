@@ -15,6 +15,33 @@ class _PlaybackTransitionSettingsState
     extends State<PlaybackTransitionSettings> {
   bool _saving = false;
   String? _error;
+  double? _previewSeconds;
+
+  Future<void> _save(double seconds) async {
+    if (_saving) return;
+    final duration = Duration(seconds: seconds.round());
+    setState(() {
+      _saving = true;
+      _previewSeconds = seconds;
+      _error = null;
+    });
+    try {
+      if (duration != widget.transitions.crossfadeDuration) {
+        await widget.transitions.setCrossfadeDuration(duration);
+      }
+    } on Object {
+      if (mounted) {
+        setState(() => _error = 'Не удалось сохранить настройку перехода.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _previewSeconds = null;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -22,9 +49,8 @@ class _PlaybackTransitionSettingsState
       stream: widget.transitions.crossfadeDurationStream,
       initialData: widget.transitions.crossfadeDuration,
       builder: (context, snapshot) {
-        final seconds = (snapshot.data ?? widget.transitions.crossfadeDuration)
-                .inMilliseconds /
-            1000;
+        final committed = snapshot.data ?? widget.transitions.crossfadeDuration;
+        final seconds = _previewSeconds ?? committed.inMilliseconds / 1000;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -42,23 +68,11 @@ class _PlaybackTransitionSettingsState
               label: seconds == 0 ? 'Выкл.' : '${seconds.toStringAsFixed(0)} с',
               onChanged: _saving
                   ? null
-                  : (value) async {
-                      setState(() {
-                        _saving = true;
+                  : (value) => setState(() {
+                        _previewSeconds = value;
                         _error = null;
-                      });
-                      try {
-                        await widget.transitions.setCrossfadeDuration(
-                            Duration(seconds: value.round()));
-                      } on Object {
-                        if (mounted) {
-                          setState(() => _error =
-                              'Не удалось сохранить настройку перехода.');
-                        }
-                      } finally {
-                        if (mounted) setState(() => _saving = false);
-                      }
-                    },
+                      }),
+              onChangeEnd: _saving ? null : _save,
             ),
             const Text('0 с — без наложения. Предзагрузка остаётся включённой. '
                 'Плавный переход применяется при автоматической смене трека.'),

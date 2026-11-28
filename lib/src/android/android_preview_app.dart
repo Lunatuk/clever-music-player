@@ -35,8 +35,11 @@ import 'audio_documents.dart';
 import 'android_media_controls.dart';
 import 'android_folder_bookmarks.dart';
 import 'android_folders_screen.dart';
+import 'android_now_playing_screen.dart';
+import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
+import 'android_track_actions.dart';
 import 'drift_android_folder_library.dart';
 import 'android_yandex_settings_screen.dart';
 
@@ -240,13 +243,6 @@ enum _FeedbackFilter {
   final TrackFeedback? feedback;
 }
 
-enum _TrackAction { like, dislike, playNext, queue, playlist }
-
-TrackFeedback? _visibleFeedback(TrackUserState? state) {
-  if (state?.isHidden == true) return TrackFeedback.dislike;
-  return state?.isFavorite == true ? TrackFeedback.like : null;
-}
-
 final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   final _search = TextEditingController();
   String _query = '';
@@ -298,7 +294,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
           .watchTrackStatesByTrackIds(ids)
           .map((states) => {
                 for (final entry in states.entries)
-                  if (_visibleFeedback(entry.value) case final item?)
+                  if (androidTrackFeedback(entry.value) case final item?)
                     entry.key: item,
               })
           .distinct(mapEquals);
@@ -357,61 +353,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   Widget _trackActions(Track track, TrackFeedback? feedback,
       {bool nowPlaying = false}) {
     final queue = widget.queue;
-    if (queue == null || track.id == null) return const SizedBox.shrink();
-    final playlists = widget.playlists;
-    return PopupMenuButton<_TrackAction>(
-      tooltip: nowPlaying ? 'Действия с текущим треком' : 'Действия с треком',
-      icon: Icon(switch (feedback) {
-        TrackFeedback.like => Icons.favorite_rounded,
-        TrackFeedback.dislike => Icons.thumb_down_rounded,
-        null => Icons.more_vert_rounded,
-      }),
-      onSelected: (value) => _command(() async {
-        switch (value) {
-          case _TrackAction.like:
-            await queue.toggleLike(track);
-          case _TrackAction.dislike:
-            await queue.toggleDislike(track);
-          case _TrackAction.playNext || _TrackAction.queue:
-            await queue.addToQueue(track,
-                playNext: value == _TrackAction.playNext);
-          case _TrackAction.playlist:
-            await addAndroidTrackToPlaylist(context, playlists!, track);
-            return;
-        }
-        if (queue.state.lastError != null) {
-          throw StateError('Действие с треком не выполнено.');
-        }
-        if (mounted &&
-            (value == _TrackAction.playNext || value == _TrackAction.queue)) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(const SnackBar(content: Text('Трек в очереди')));
-        }
-      }),
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _TrackAction.like,
-          child: Text(feedback == TrackFeedback.like
-              ? 'Убрать из избранного'
-              : 'В избранное'),
-        ),
-        PopupMenuItem(
-          value: _TrackAction.dislike,
-          child: Text(feedback == TrackFeedback.dislike
-              ? 'Убрать дизлайк'
-              : 'Не нравится'),
-        ),
-        if (playlists != null) ...const [
-          PopupMenuItem(
-              value: _TrackAction.playNext, child: Text('Включить следующим')),
-          PopupMenuItem(
-              value: _TrackAction.queue, child: Text('В конец очереди')),
-          PopupMenuItem(
-              value: _TrackAction.playlist, child: Text('Добавить в плейлист')),
-        ],
-      ],
-    );
+    if (queue == null) return const SizedBox.shrink();
+    return AndroidTrackActions(
+        track: track,
+        feedback: feedback,
+        queue: queue,
+        playlists: widget.playlists,
+        nowPlaying: nowPlaying);
   }
 
   Widget _nowPlayingFeedback(Track track) {
@@ -423,10 +371,40 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       builder: (context, snapshot) {
         final state = snapshot.data ?? queue.state;
         final feedback = state.currentTrack?.id == track.id
-            ? _visibleFeedback(state.currentTrackUserState)
+            ? androidTrackFeedback(state.currentTrackUserState)
             : null;
         return _trackActions(track, feedback, nowPlaying: true);
       },
+    );
+  }
+
+  Widget _nowPlayingSummary(Track track) {
+    final title =
+        Text(track.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final summary = Row(children: [
+      _Cover(track: track, size: 40),
+      const SizedBox(width: 12),
+      Expanded(child: title),
+      if (widget.queue != null) const Icon(Icons.expand_less_rounded, size: 20),
+    ]);
+    final queue = widget.queue;
+    if (queue == null) return summary;
+    return Tooltip(
+      message: 'Открыть полный плеер',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => Navigator.of(context).push(appearanceRoute<void>(
+            context,
+            (_) => AndroidNowPlayingScreen(
+                player: widget.player,
+                queue: queue,
+                playlists: widget.playlists,
+                stop: widget.stop))),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: summary,
+        ),
+      ),
     );
   }
 
@@ -854,11 +832,6 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                       final track = state.currentTrack;
                       if (track == null) return const SizedBox.shrink();
                       final compact = MediaQuery.sizeOf(context).height < 500;
-                      final total =
-                          (state.duration ?? track.duration ?? Duration.zero)
-                              .inMilliseconds;
-                      final position = state.position.inMilliseconds
-                          .clamp(0, total > 0 ? total : 0);
                       return Material(
                           color: Theme.of(context).colorScheme.surfaceContainer,
                           child: Padding(
@@ -867,12 +840,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Row(children: [
-                                      _Cover(track: track, size: 40),
-                                      const SizedBox(width: 12),
                                       Expanded(
-                                          child: Text(track.displayTitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis)),
+                                          child: _nowPlayingSummary(track)),
                                       if (compact) ..._playbackButtons(state),
                                       if (state.status ==
                                           PlayerPlaybackStatus.loading)
@@ -891,19 +860,11 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                                           overflow: TextOverflow.ellipsis),
                                     Row(children: [
                                       Expanded(
-                                          child: Slider(
-                                              value: position.toDouble(),
-                                              max: total > 0
-                                                  ? total.toDouble()
-                                                  : 1,
-                                              onChanged: total <= 0
-                                                  ? null
-                                                  : (value) => _command(() =>
-                                                      widget
-                                                          .player
-                                                          .seek(Duration(
-                                                              milliseconds: value
-                                                                  .round()))))),
+                                          child: AndroidPlaybackProgress(
+                                              key: const ValueKey(
+                                                  'android-mini-player-progress'),
+                                              player: widget.player,
+                                              state: state)),
                                       _nowPlayingFeedback(track),
                                     ]),
                                     if (!compact)
