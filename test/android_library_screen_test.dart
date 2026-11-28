@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:clever_music_player/src/android/android_import_controller.dart';
 import 'package:clever_music_player/src/android/android_now_playing_screen.dart';
+import 'package:clever_music_player/src/android/android_wave_screen.dart';
 import 'package:clever_music_player/src/android/android_preview_app.dart';
 import 'package:clever_music_player/src/android/audio_documents.dart';
 import 'package:clever_music_player/src/data/drift/app_database.dart';
@@ -24,6 +25,95 @@ import 'support/test_audio_engine.dart';
 import 'support/library_variant_repository_fake.dart';
 
 void main() {
+  testWidgets('Wave starts on request, changes mode and navigates its history',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = await f.seedTracks(['Альфа', 'Бета', 'Гамма']);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester
+        .pumpWidget(f.app(library: tracks, queue: queue, showManagement: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Альфа'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Волна'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidWaveScreen), findsOneWidget);
+    expect(f.player.currentTrack?.id, tracks.first.id);
+    expect(f.engine.playCalls, 1);
+    expect(queue.state.activeSource, PlaybackSource.library);
+
+    final discoveries = find.widgetWithText(ChoiceChip, 'Открытия');
+    await tester.tap(discoveries);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(discoveries).selected, isTrue);
+    expect(queue.state.selectedWaveMode, WaveMode.discovery);
+    await tester.tap(find.text('Запустить волну'));
+    await tester.pumpAndSettle();
+    final first = f.player.currentTrack!;
+    expect(queue.state.activeSource, PlaybackSource.wave);
+    expect(f.player.isPlaying, isTrue);
+    expect(find.text(first.displayTitle), findsOneWidget);
+    await tester.tap(find.byTooltip('Следующий трек'));
+    await tester.pumpAndSettle();
+    final second = f.player.currentTrack!;
+    expect(second.id, isNot(first.id));
+    await tester.tap(find.byTooltip('Предыдущий трек'));
+    await tester.pumpAndSettle();
+    expect(f.player.currentTrack?.id, first.id);
+    await tester.tap(find.text('Пауза'));
+    await tester.pumpAndSettle();
+    expect(f.player.isPlaying, isFalse);
+    await tester.tap(find.text('Продолжить волну'));
+    await tester.pumpAndSettle();
+    expect(f.player.currentTrack?.id, first.id);
+    expect(f.player.isPlaying, isTrue);
+
+    await tester.tap(find.text(first.displayTitle));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
+    await tester.tap(find.byTooltip('Свернуть плеер'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(discoveries).selected, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Открыть полный плеер'), findsOneWidget);
+    expect(f.player.isPlaying, isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Wave explains an empty library with narrow large text',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(f.app(
+        library: const [], queue: queue, showManagement: true, textScale: 2));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Волна'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Запустить волну'));
+    await tester.pumpAndSettle();
+    expect(find.text('В библиотеке нет треков, доступных для воспроизведения.'),
+        findsOneWidget);
+    expect(f.player.isPlaying, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('full player shares the queue and commits a seek only on release',
       (tester) async {
     tester.view.physicalSize = const Size(390, 780);
@@ -46,6 +136,9 @@ void main() {
     expect(find.text('Альфа'), findsOneWidget);
     expect(find.text('3:00'), findsOneWidget);
     expect(f.engine.playCalls, 1);
+    expect(find.byType(Slider), findsOneWidget);
+    expect(tester.getBottomLeft(find.byTooltip('Остановить')).dy,
+        greaterThan(750));
 
     final progress = find.descendant(
         of: find.byKey(const ValueKey('android-now-playing-progress')),
@@ -99,6 +192,7 @@ void main() {
     expect(f.player.isPlaying, isTrue);
     expect(find.byKey(const ValueKey('android-mini-player-progress')),
         findsOneWidget);
+    expect(find.byTooltip('Остановить'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
@@ -645,10 +739,8 @@ void main() {
     await tester.tap(find.byTooltip('Следующий трек'));
     await tester.pump();
     expect(fixture.nextCalls, 1);
-    await tester.tap(find.byTooltip('Остановить'));
-    await tester.pump();
-    expect(fixture.stopCalls, 1);
-    expect(fixture.player.currentTrack, isNull);
+    expect(find.byTooltip('Остановить'), findsNothing);
+    expect(fixture.player.isPlaying, isTrue);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -858,7 +950,7 @@ final class _Fixture {
   final documents = _Documents();
   late final AndroidImportController importer;
   late final JustAudioPlayerService player;
-  int selections = 0, nextCalls = 0, stopCalls = 0;
+  int selections = 0, nextCalls = 0;
   List<Track>? lastContext;
   final track = Track.fromSource(
       source: ContentUriAudioSource('content://music.test/song'),
@@ -930,10 +1022,7 @@ final class _Fixture {
             next: () async {
               nextCalls++;
             },
-            stop: () async {
-              stopCalls++;
-              await player.stop();
-            }),
+            stop: player.stop),
       );
   Future<void> close() async {
     await importer.close();

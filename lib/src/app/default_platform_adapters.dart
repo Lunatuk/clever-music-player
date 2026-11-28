@@ -72,7 +72,11 @@ final class DefaultAppPlatformAdapters implements AppPlatformAdapters {
       final cache = WindowsPlaybackCache(diagnostics: diagnostics);
       final first = JustAudioPlayerService(
           playbackEvents: repositories.playbackEvents,
-          settings: repositories.settings,
+          // Android uses the device media volume. A saved gain from a previous
+          // version must not keep the decoder quiet or muted after the update.
+          settings: platform == AppHostPlatform.android
+              ? null
+              : repositories.settings,
           diagnostics: diagnostics,
           playbackCache: cache,
           isWindows: platform == AppHostPlatform.windows,

@@ -114,8 +114,9 @@ void main() {
       MediaControl.skipToPrevious,
       MediaControl.pause,
       MediaControl.skipToNext,
-      MediaControl.stop
     ]);
+    expect(
+        f.handler.playbackState.value.androidCompactActionIndices, [0, 1, 2]);
     await f.handler.pause();
     await flush();
     expect(f.player.isPlaying, isFalse);

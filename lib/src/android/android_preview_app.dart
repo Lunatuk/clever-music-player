@@ -40,6 +40,7 @@ import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
 import 'android_track_actions.dart';
+import 'android_wave_screen.dart';
 import 'drift_android_folder_library.dart';
 import 'android_yandex_settings_screen.dart';
 
@@ -424,12 +425,36 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
             tooltip: 'Следующий трек',
             onPressed: () => _command(widget.next),
             icon: const Icon(Icons.skip_next_rounded)),
-        if (widget.stop != null)
-          IconButton(
-              tooltip: 'Остановить',
-              onPressed: () => _command(widget.stop!),
-              icon: const Icon(Icons.stop_rounded)),
       ];
+
+  Widget _libraryNavigation() {
+    final queue = widget.queue!;
+    final playlists = widget.playlists!;
+    Widget button(String title, WidgetBuilder builder) => Expanded(
+          child: TextButton(
+            style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 4)),
+            onPressed: () => Navigator.of(context)
+                .push(appearanceRoute<void>(context, builder)),
+            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(children: [
+        button(
+            'Волна',
+            (_) => AndroidWaveScreen(
+                player: widget.player,
+                queue: queue,
+                playlists: playlists,
+                stop: widget.stop)),
+        button('Плейлисты',
+            (_) => AndroidPlaylistsScreen(repository: playlists, queue: queue)),
+        button('Очередь', (_) => AndroidQueueScreen(queue: queue)),
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -538,30 +563,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
               if (widget.playlists != null &&
                   widget.queue != null &&
                   MediaQuery.viewInsetsOf(context).bottom == 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(children: [
-                    Expanded(
-                        child: TextButton.icon(
-                            onPressed: () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                    builder: (_) => AndroidPlaylistsScreen(
-                                        repository: widget.playlists!,
-                                        queue: widget.queue!))),
-                            icon: const Icon(Icons.library_music_outlined),
-                            label: const Text('Плейлисты',
-                                maxLines: 1, overflow: TextOverflow.ellipsis))),
-                    Expanded(
-                        child: TextButton.icon(
-                            onPressed: () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                    builder: (_) => AndroidQueueScreen(
-                                        queue: widget.queue!))),
-                            icon: const Icon(Icons.queue_music_rounded),
-                            label: const Text('Очередь',
-                                maxLines: 1, overflow: TextOverflow.ellipsis))),
-                  ]),
-                ),
+                _libraryNavigation(),
               Padding(
                   padding: EdgeInsets.fromLTRB(
                       16,

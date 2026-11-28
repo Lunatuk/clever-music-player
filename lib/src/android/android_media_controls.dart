@@ -221,7 +221,6 @@ final class AppAudioHandler extends BaseAudioHandler {
               MediaControl.skipToPrevious,
               playing ? MediaControl.pause : MediaControl.play,
               MediaControl.skipToNext,
-              MediaControl.stop,
             ],
       androidCompactActionIndices:
           state.currentTrack == null ? const [] : const [0, 1, 2],

@@ -303,6 +303,34 @@ void main() {
     expect(engines.every((engine) => engine.disposeCalls == 1), isTrue);
   });
 
+  test('Android starts with device media volume even after an old app mute',
+      () async {
+    final repositories = DriftRepositories(adapters.database);
+    await repositories.settings.writeString('player.volume', '0');
+    await repositories.settings
+        .writeString('player.crossfadeMilliseconds', '7000');
+    final engines = [TestAudioEngine(), TestAudioEngine()];
+    var next = 0;
+    final platform = DefaultAppPlatformAdapters(
+        platform: AppHostPlatform.android,
+        audioEngineFactory: () => engines[next++]);
+    final runtime = await platform.createPlayer(repositories, diagnostics);
+    addTearDown(runtime.player.dispose);
+    await runtime.initialize();
+    final player = runtime.player as TransitionPlayerService;
+    expect(player.volume, 1);
+    expect(player.crossfadeDuration, const Duration(seconds: 7));
+    final now = DateTime(2026);
+    await player.playTrack(Track.fromSource(
+      source: ContentUriAudioSource('content://music.test/song'),
+      title: 'Track',
+      addedAt: now,
+      updatedAt: now,
+    ));
+    expect(engines.map((engine) => engine.setVolumes.last), [1.0, 1.0]);
+    expect(await repositories.settings.readString('player.volume'), '0');
+  });
+
   test('platform selection constructs only the corresponding media adapter',
       () async {
     final dependencies = await bootstrapApplication(adapters: adapters);

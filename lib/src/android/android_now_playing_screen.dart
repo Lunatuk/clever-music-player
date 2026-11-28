@@ -11,7 +11,6 @@ import '../player/player_state.dart';
 import '../queue/playback_queue_service.dart';
 import '../queue/queue_state.dart';
 import '../ui/playback_transition_settings.dart';
-import '../ui/player/player_volume_control.dart';
 import '../ui/track_artwork.dart';
 import '../ui/track_display_helpers.dart';
 import 'android_playback_progress.dart';
@@ -48,8 +47,6 @@ final class _AndroidNowPlayingScreenState
       widget.player.stateStream.map((state) => state.currentTrack).distinct();
   late final _transport =
       widget.player.stateStream.map(_transportOf).distinct();
-  late final _volume =
-      widget.player.stateStream.map((state) => state.volume).distinct();
 
   Future<void> _command(Future<void> Function() action) async {
     try {
@@ -118,15 +115,18 @@ final class _AndroidNowPlayingScreenState
         child: LayoutBuilder(
           builder: (context, constraints) {
             const sidePadding = 20.0;
+            const topPadding = 12.0;
+            const bottomPadding = 16.0;
             final width = constraints.maxWidth - sidePadding * 2;
-            final height = constraints.maxHeight;
+            final height = math.max(
+                0.0, constraints.maxHeight - topPadding - bottomPadding);
             final wide = width >= 560 && width > height;
             final coverSize = wide
                 ? math.min(340.0, math.min(width * .36, height))
-                : math.min(width, (height * .48).clamp(144.0, 400.0));
+                : math.min(width, (height * .55).clamp(144.0, 400.0));
             return SingleChildScrollView(
-              padding:
-                  const EdgeInsets.fromLTRB(sidePadding, 12, sidePadding, 24),
+              padding: const EdgeInsets.fromLTRB(
+                  sidePadding, topPadding, sidePadding, bottomPadding),
               child: StreamBuilder<Track?>(
                 stream: _tracks,
                 initialData: player.currentTrack,
@@ -153,12 +153,19 @@ final class _AndroidNowPlayingScreenState
                       : Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 480),
-                            child: Column(
-                              children: [
-                                artwork,
-                                const SizedBox(height: 22),
-                                controls
-                              ],
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(minHeight: height),
+                              child: Column(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Padding(
+                                      padding:
+                                          const EdgeInsets.only(bottom: 22),
+                                      child: artwork),
+                                  controls,
+                                ],
+                              ),
                             ),
                           ),
                         );
@@ -316,16 +323,6 @@ final class _AndroidNowPlayingScreenState
                     onPressed: () => _command(stop),
                     icon: const Icon(Icons.stop_rounded),
                   ),
-                StreamBuilder<double>(
-                  stream: _volume,
-                  initialData: player.volume,
-                  builder: (context, snapshot) => PlayerVolumeControl(
-                    volume: snapshot.data ?? player.volume,
-                    showSlider: true,
-                    onToggleMute: () => _command(player.toggleMute),
-                    onChanged: player.setVolume,
-                  ),
-                ),
               ],
             ),
           ],
