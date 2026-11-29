@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import '../android/android_audio_comparison_reader.dart';
+import '../android/android_media_controls.dart';
 import '../data/drift/app_database.dart';
 import '../data/repositories/drift_repositories.dart';
 import '../data/repositories/drift_library_variant_repository.dart';
@@ -101,6 +102,11 @@ Future<AppDependencies> bootstrapApplication(
     final media =
         adapters.createMediaControls(runtime.player, queue, diagnostics);
     owned.add(AppCleanupAction(AppResource.mediaControls, media.dispose));
+    if (media is AndroidMediaControlsService) {
+      if (repositories.tracks case final TrackDetailsRepository details) {
+        media.handler.useTrackDetails(details);
+      }
+    }
     await media.initialize();
     final audioRevision = switch (Abi.current()) {
       Abi.windowsX64 => readDesktopAudioRevision,

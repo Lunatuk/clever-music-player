@@ -11,6 +11,7 @@ import '../ui/track_artwork.dart';
 import '../ui/track_display_helpers.dart';
 import 'android_now_playing_screen.dart';
 import 'android_track_actions.dart';
+import 'android_track_editor.dart';
 
 typedef _WavePlayback = ({
   Track? track,
@@ -30,12 +31,14 @@ final class AndroidWaveScreen extends StatefulWidget {
     required this.player,
     required this.queue,
     required this.playlists,
+    this.editor,
     this.stop,
   });
 
   final PlayerService player;
   final PlaybackQueueService queue;
   final PlaylistRepository playlists;
+  final AndroidTrackEditor? editor;
   final Future<void> Function()? stop;
 
   @override
@@ -74,6 +77,7 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
           player: widget.player,
           queue: widget.queue,
           playlists: widget.playlists,
+          editor: widget.editor,
           stop: widget.stop)));
 
   @override
@@ -120,30 +124,37 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
               if (waveTrack == null)
                 Text('Подбор из локальной медиатеки', style: text.titleLarge)
               else
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: ListTile(
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    leading: TrackArtwork(
-                        track: waveTrack,
-                        size: 48,
-                        borderRadius: AppearanceTokens.of(context).coverRadius),
-                    title: Text(waveTrack.displayTitle,
-                        maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(artistLabel(waveTrack),
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                    onTap: _openPlayer,
-                    trailing: AndroidTrackActions(
-                        track: waveTrack,
-                        feedback: isSameTrack(waveTrack, state.currentTrack)
-                            ? androidTrackFeedback(state.currentTrackUserState)
-                            : null,
-                        queue: widget.queue,
-                        playlists: widget.playlists,
-                        nowPlaying: true),
-                  ),
-                ),
+                AndroidTrackDetails(
+                    track: waveTrack,
+                    editor: widget.editor,
+                    builder: (context, waveTrack) => Card(
+                          margin: EdgeInsets.zero,
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            leading: TrackArtwork(
+                                track: waveTrack,
+                                size: 48,
+                                borderRadius:
+                                    AppearanceTokens.of(context).coverRadius),
+                            title: Text(waveTrack.displayTitle,
+                                maxLines: 2, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(artistLabel(waveTrack),
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                            onTap: _openPlayer,
+                            trailing: AndroidTrackActions(
+                                track: waveTrack,
+                                feedback:
+                                    isSameTrack(waveTrack, state.currentTrack)
+                                        ? androidTrackFeedback(
+                                            state.currentTrackUserState)
+                                        : null,
+                                queue: widget.queue,
+                                playlists: widget.playlists,
+                                editor: widget.editor,
+                                nowPlaying: true),
+                          ),
+                        )),
               const SizedBox(height: 16),
               Wrap(
                 alignment: WrapAlignment.center,

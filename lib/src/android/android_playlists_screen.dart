@@ -5,6 +5,7 @@ import '../domain/models/track.dart';
 import '../domain/repositories/playlist_repository.dart';
 import '../queue/playback_queue_service.dart';
 import '../ui/track_display_helpers.dart';
+import 'android_track_editor.dart';
 
 Future<void> addAndroidTrackToPlaylist(
     BuildContext context, PlaylistRepository repository, Track track) async {
@@ -30,10 +31,11 @@ Future<void> addAndroidTrackToPlaylist(
 
 final class AndroidPlaylistsScreen extends StatefulWidget {
   const AndroidPlaylistsScreen(
-      {super.key, required this.repository, required this.queue});
+      {super.key, required this.repository, required this.queue, this.editor});
 
   final PlaylistRepository repository;
   final PlaybackQueueService queue;
+  final AndroidTrackEditor? editor;
 
   @override
   State<AndroidPlaylistsScreen> createState() => _AndroidPlaylistsScreenState();
@@ -154,7 +156,8 @@ final class _AndroidPlaylistsScreenState extends State<AndroidPlaylistsScreen> {
                                 builder: (_) => _PlaylistTracksScreen(
                                     playlist: playlist.playlist,
                                     repository: widget.repository,
-                                    queue: widget.queue))),
+                                    queue: widget.queue,
+                                    editor: widget.editor))),
                   );
                 },
               );
@@ -164,18 +167,20 @@ final class _AndroidPlaylistsScreenState extends State<AndroidPlaylistsScreen> {
       );
 }
 
-enum _PlaylistTrackAction { playNext, queue, moveUp, moveDown, remove }
+enum _PlaylistTrackAction { playNext, queue, moveUp, moveDown, remove, edit }
 
 final class _PlaylistTracksScreen extends StatefulWidget {
   const _PlaylistTracksScreen({
     required this.playlist,
     required this.repository,
     required this.queue,
+    required this.editor,
   });
 
   final Playlist playlist;
   final PlaylistRepository repository;
   final PlaybackQueueService queue;
+  final AndroidTrackEditor? editor;
 
   @override
   State<_PlaylistTracksScreen> createState() => _PlaylistTracksScreenState();
@@ -231,6 +236,8 @@ final class _PlaylistTracksScreenState extends State<_PlaylistTracksScreen> {
       _PlaylistTrackAction.moveDown => _reorder(entries, index, index + 1),
       _PlaylistTrackAction.remove => _command(
           () => widget.repository.removeTrackFromPlaylist(_id, entry.trackId)),
+      _PlaylistTrackAction.edit =>
+        _command(() => widget.editor!.open(context, entry.track)),
       _PlaylistTrackAction.playNext ||
       _PlaylistTrackAction.queue =>
         _command(() async {
@@ -319,6 +326,10 @@ final class _PlaylistTracksScreenState extends State<_PlaylistTracksScreen> {
                               const PopupMenuItem(
                                   value: _PlaylistTrackAction.moveDown,
                                   child: Text('Опустить ниже')),
+                            if (widget.editor != null)
+                              const PopupMenuItem(
+                                  value: _PlaylistTrackAction.edit,
+                                  child: Text('Редактировать трек')),
                             const PopupMenuItem(
                                 value: _PlaylistTrackAction.remove,
                                 child: Text('Убрать из плейлиста')),

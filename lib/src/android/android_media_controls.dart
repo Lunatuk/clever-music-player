@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import '../core/async_lifecycle.dart';
 import '../diagnostics/diagnostics_service.dart';
 import '../domain/models/track.dart';
+import '../domain/repositories/track_repository.dart';
 import '../player/player_service.dart';
 import '../player/player_state.dart';
 import '../queue/playback_queue_service.dart';
@@ -130,6 +131,11 @@ final class AppAudioHandler extends BaseAudioHandler {
   final _operations = AsyncOperationTracker();
   StreamSubscription<PlayerState>? _playerSubscription;
   StreamSubscription<Object?>? _queueSubscription;
+  StreamSubscription<Track?>? _detailsSubscription;
+  TrackDetailsRepository? _details;
+  Track? _currentDetails;
+  int? _detailsId;
+  int _detailsRevision = 0;
   PlayerState? _publishedState;
   bool? _publishedContinuing;
   DateTime? _publishedAt;
@@ -138,6 +144,32 @@ final class AppAudioHandler extends BaseAudioHandler {
   bool _closed = false, _started = false, _stopping = false;
   Future<void>? _closing;
   static Future<void> _noop() async {}
+
+  void useTrackDetails(TrackDetailsRepository details) {
+    if (_closed || identical(_details, details)) return;
+    _watchTrack(null);
+    _details = details;
+    if (_started) _publish();
+  }
+
+  void _watchTrack(int? id) {
+    if (id == _detailsId) return;
+    final revision = ++_detailsRevision;
+    _detailsSubscription?.cancel().ignore();
+    _detailsSubscription = null;
+    _detailsId = id;
+    _currentDetails = null;
+    if (id == null) return;
+    _detailsSubscription = _details?.watchTrackById(id).listen((track) {
+      if (_closed || _detailsRevision != revision) return;
+      _currentDetails = track;
+      _publish();
+    }, onError: (Object error, StackTrace stack) {
+      if (!_closed && _detailsRevision == revision) {
+        diagnostics.record(DiagnosticEvent.systemMediaFailed, error: error);
+      }
+    });
+  }
 
   void start() {
     if (_closed || _started) return;
@@ -164,16 +196,17 @@ final class AppAudioHandler extends BaseAudioHandler {
   void _publish({bool force = false}) {
     if (_closed) return;
     final state = _player.state;
+    if (_details != null) _watchTrack(state.currentTrack?.id);
+    final mediaTrack = _currentDetails ?? state.currentTrack;
     final continuing = _continues(state);
     final now = _clock();
     if (force ||
-        state.currentTrack != _publishedMediaTrack ||
+        mediaTrack != _publishedMediaTrack ||
         state.duration != _publishedMediaDuration) {
-      _publishedMediaTrack = state.currentTrack;
+      _publishedMediaTrack = mediaTrack;
       _publishedMediaDuration = state.duration;
-      mediaItem.add(state.currentTrack == null
-          ? null
-          : _mediaItem(state.currentTrack!, state.duration));
+      mediaItem.add(
+          mediaTrack == null ? null : _mediaItem(mediaTrack, state.duration));
     }
     final previous = _publishedState;
     final estimated = previous == null
@@ -303,6 +336,9 @@ final class AppAudioHandler extends BaseAudioHandler {
       },
       () async {
         await _queueSubscription?.cancel();
+      },
+      () async {
+        await _detailsSubscription?.cancel();
       },
       _operations.drain,
       () async {

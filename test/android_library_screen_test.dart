@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:clever_music_player/src/android/android_import_controller.dart';
 import 'package:clever_music_player/src/android/android_now_playing_screen.dart';
+import 'package:clever_music_player/src/android/android_track_editor.dart';
 import 'package:clever_music_player/src/android/android_wave_screen.dart';
 import 'package:clever_music_player/src/android/android_preview_app.dart';
 import 'package:clever_music_player/src/android/audio_documents.dart';
@@ -10,6 +11,7 @@ import 'package:clever_music_player/src/data/repositories/drift_repositories.dar
 import 'package:clever_music_player/src/domain/models/models.dart';
 import 'package:clever_music_player/src/domain/repositories/track_repository.dart';
 import 'package:clever_music_player/src/library/artwork_cache_service.dart';
+import 'package:clever_music_player/src/library/custom_artwork_service.dart';
 import 'package:clever_music_player/src/library/library_track_variants.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
 import 'package:clever_music_player/src/player/transition_player_service.dart';
@@ -17,6 +19,7 @@ import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:clever_music_player/src/ui/design_preview/design_preview_screen.dart';
+import 'package:clever_music_player/src/ui/track_artwork.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +28,85 @@ import 'support/test_audio_engine.dart';
 import 'support/library_variant_repository_fake.dart';
 
 void main() {
+  testWidgets(
+      'Android editor updates playing metadata and restores original cover',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = f.repositories.tracks;
+    final imported = f.track.copyWith(
+        title: 'Исходное название', artworkPath: 'embedded-cover.png');
+    final id = await tracks.upsertTrack(imported);
+    final picker = _TestCoverPicker();
+    final editor = AndroidTrackEditor(tracks: tracks, artwork: picker);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(f.app(
+        stream: tracks.watchAllTracks(),
+        queue: queue,
+        showManagement: true,
+        trackEditor: editor));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Исходное название'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Открыть полный плеер'));
+    await tester.pumpAndSettle();
+
+    Future<void> openEditorOption(String label) async {
+      await tester.tap(find.byTooltip('Действия с текущим треком'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Редактировать трек'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await openEditorOption('Редактировать метаданные');
+    await tester.enterText(
+        find.byKey(const Key('metadataTitleField')), 'Моё название');
+    await tester.enterText(
+        find.byKey(const Key('metadataArtistField')), 'Мой исполнитель');
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(find.text('Моё название'), findsOneWidget);
+    expect(find.text('Мой исполнитель'), findsOneWidget);
+
+    picker.image = const CachedArtwork(
+        path: 'selected-cover.png', hash: 'custom', mimeType: 'image/png');
+    await openEditorOption('Выбрать обложку');
+    Track shownTrack() =>
+        tester.widget<TrackArtwork>(find.byType(TrackArtwork)).track!;
+    expect(shownTrack().customArtworkPath, 'selected-cover.png');
+    picker.image = null;
+    await openEditorOption('Выбрать обложку');
+    expect(shownTrack().customArtworkPath, 'selected-cover.png');
+
+    await tester.runAsync(() =>
+        (tracks as TrackImportRepository).upsertScannedTracks([imported]));
+    await tester.pumpAndSettle();
+    expect(shownTrack().title, 'Моё название');
+    expect(shownTrack().customArtworkPath, 'selected-cover.png');
+    expect(shownTrack().filePath, imported.filePath);
+    await openEditorOption('Вернуть исходную обложку');
+    expect(shownTrack().customArtworkPath, isNull);
+    expect(shownTrack().artworkPath, 'embedded-cover.png');
+    expect(f.player.currentTrack?.id, id);
+    expect(f.player.isPlaying, isTrue);
+    expect(f.engine.playCalls, 1);
+    await tester.tap(find.byTooltip('Свернуть плеер'));
+    await tester.pumpAndSettle();
+    final miniPlayer = find.byTooltip('Открыть полный плеер');
+    expect(find.descendant(of: miniPlayer, matching: find.text('Моё название')),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('Wave starts on request, changes mode and navigates its history',
       (tester) async {
     tester.view.physicalSize = const Size(390, 780);
@@ -988,6 +1070,7 @@ final class _Fixture {
           Stream<List<Track>>? stream,
           LibraryVariantRepository? variants,
           PlaybackQueueService? queue,
+          AndroidTrackEditor? trackEditor,
           bool showManagement = false,
           double keyboard = 0}) =>
       MaterialApp(
@@ -1002,6 +1085,7 @@ final class _Fixture {
             tracks: stream ?? Stream.value(library ?? [track]),
             libraryVariants: variants,
             queue: queue,
+            trackEditor: trackEditor,
             playlists: showManagement ? repositories.playlists : null,
             feedbackRepository: queue == null
                 ? null
@@ -1030,6 +1114,13 @@ final class _Fixture {
     await player.dispose();
     await database.close();
   }
+}
+
+final class _TestCoverPicker implements CustomArtworkService {
+  CachedArtwork? image;
+
+  @override
+  Future<CachedArtwork?> pickCustomArtwork() async => image;
 }
 
 final class _Documents implements AudioDocuments, AudioDocumentFolders {

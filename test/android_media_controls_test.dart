@@ -13,6 +13,7 @@ import 'package:clever_music_player/src/data/drift/app_database.dart';
 import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
 import 'package:clever_music_player/src/diagnostics/diagnostics_service.dart';
 import 'package:clever_music_player/src/domain/models/models.dart';
+import 'package:clever_music_player/src/domain/repositories/track_repository.dart';
 import 'package:clever_music_player/src/library/library_scanner_service.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
 import 'package:clever_music_player/src/player/player_state.dart';
@@ -34,43 +35,49 @@ void main() {
   testWidgets(
       'real Android appearance route updates root theme and SQLite without interrupting audio',
       (tester) async {
-    final dependencies = f.previewDependencies();
-    final bookmarks = AndroidFolderBookmarks(settings: TestFolderSettings());
-    await tester.runAsync(bookmarks.initialize);
-    await tester.runAsync(() => f.player.playTrack(f.tracks.first));
-    await tester.runAsync(() => tester.pumpWidget(
-        AndroidPreviewApp(dependencies: dependencies, bookmarks: bookmarks)));
-    await tester.runAsync(() =>
-        f.repositories.settings.readString(AppearanceSettings.storageKey));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Внешний вид'));
-    await tester.pumpAndSettle();
-    final controller = tester
-        .widget<AppearanceSettingsScreen>(find.byType(AppearanceSettingsScreen))
-        .controller;
-    await tester.runAsync(() => controller.update(controller.value.copyWith(
-        mode: AppearanceMode.light,
-        accentRgb: 0x70d9b4,
-        motion: AppearanceMotion.off,
-        compact: true,
-        coverRadius: 20)));
-    await tester.pumpAndSettle();
-    expect(f.player.isPlaying, isTrue);
-    expect(f.first.playCalls, 1);
-    expect(Theme.of(tester.element(find.text('Акцентный цвет'))).brightness,
-        Brightness.light);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-    expect(
-        Theme.of(tester.element(find.byType(AndroidLibraryScreen))).brightness,
-        Brightness.light);
-    final saved = await tester.runAsync(() =>
-        f.repositories.settings.readString(AppearanceSettings.storageKey));
-    expect(AppearanceSettings.decode(saved), controller.value);
-    await tester.runAsync(controller.close);
-    await tester.runAsync(dependencies.dispose);
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
+    // This scenario combines a real Drift connection and multiple live SQLite
+    // streams. Keep the app and its cleanup in the same async zone as SQLite.
+    await tester.runAsync(() async {
+      final dependencies = f.previewDependencies();
+      final bookmarks = AndroidFolderBookmarks(settings: TestFolderSettings());
+      try {
+        await bookmarks.initialize();
+        await f.player.playTrack(f.tracks.first);
+        await tester.pumpWidget(AndroidPreviewApp(
+            dependencies: dependencies, bookmarks: bookmarks));
+        await f.repositories.tracks.watchAllTracks().first;
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Внешний вид'));
+        await tester.pumpAndSettle();
+        final controller = tester
+            .widget<AppearanceSettingsScreen>(
+                find.byType(AppearanceSettingsScreen))
+            .controller;
+        await controller.update(controller.value.copyWith(
+            mode: AppearanceMode.light,
+            accentRgb: 0x70d9b4,
+            motion: AppearanceMotion.off,
+            compact: true,
+            coverRadius: 20));
+        await tester.pumpAndSettle();
+        expect(f.player.isPlaying, isTrue);
+        expect(f.first.playCalls, 1);
+        expect(Theme.of(tester.element(find.text('Акцентный цвет'))).brightness,
+            Brightness.light);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(
+            Theme.of(tester.element(find.byType(AndroidLibraryScreen)))
+                .brightness,
+            Brightness.light);
+        final saved = await f.repositories.settings
+            .readString(AppearanceSettings.storageKey);
+        expect(AppearanceSettings.decode(saved), controller.value);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await dependencies.dispose();
+      }
+    });
   });
 
   testWidgets('Android root keeps music playing across background and return',
@@ -129,6 +136,38 @@ void main() {
     expect(f.player.position, const Duration(seconds: 12));
     expect(f.handler.playbackState.value.updatePosition,
         const Duration(seconds: 12));
+  });
+
+  test('Android media card follows saved title and cover during playback',
+      () async {
+    final tracks = f.repositories.tracks;
+    f.handler.useTrackDetails(tracks as TrackDetailsRepository);
+    final track = f.tracks.first;
+    await f.player.playTrack(track);
+    final renamed =
+        f.handler.mediaItem.firstWhere((item) => item?.title == 'Edited');
+    await f.repositories.tracks.updateTrackMetadata(TrackMetadataUpdate(
+        trackId: track.id!,
+        title: 'Edited',
+        artist: 'New artist',
+        updatedAt: f.now));
+    final item = await renamed.timeout(const Duration(seconds: 2));
+    expect(item?.artist, 'New artist');
+    expect(item?.id, 'track:${track.id}');
+    final artwork = Uri.file(r'C:\covers\custom.png');
+    final changedCover =
+        f.handler.mediaItem.firstWhere((item) => item?.artUri == artwork);
+    await f.repositories.tracks.updateCustomArtwork(
+        trackId: track.id!,
+        path: r'C:\covers\custom.png',
+        hash: 'hash',
+        mimeType: 'image/png',
+        updatedAt: f.now);
+    expect((await changedCover.timeout(const Duration(seconds: 2)))?.title,
+        'Edited');
+    expect(f.player.currentTrack?.id, track.id);
+    expect(f.player.isPlaying, isTrue);
+    expect(f.first.playCalls, 1);
   });
 
   test('same track ID publishes updated title and duration', () async {

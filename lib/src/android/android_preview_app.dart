@@ -40,6 +40,7 @@ import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
 import 'android_track_actions.dart';
+import 'android_track_editor.dart';
 import 'android_wave_screen.dart';
 import 'drift_android_folder_library.dart';
 import 'android_yandex_settings_screen.dart';
@@ -61,9 +62,14 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final AndroidDownloadStorageController _downloadStorage;
   late final AndroidMediaCheckController _mediaCheck;
   late final AppearanceController _appearance;
+  late final AndroidTrackEditor _trackEditor;
+  late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
   @override
   void initState() {
     super.initState();
+    _trackEditor = AndroidTrackEditor(
+        tracks: widget.dependencies.repositories.tracks,
+        artwork: widget.dependencies.customArtwork);
     _appearance = AppearanceController(
         settings: widget.dependencies.repositories.settings);
     unawaited(_appearance.initialize());
@@ -158,12 +164,12 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
             home: AndroidLibraryScreen(
                 appearance: _appearance,
                 importer: _importer,
-                tracks:
-                    widget.dependencies.repositories.tracks.watchAllTracks(),
+                tracks: _tracks,
                 libraryVariants: widget.dependencies.libraryVariants,
                 feedbackRepository:
                     widget.dependencies.repositories.trackUserState,
                 playlists: widget.dependencies.repositories.playlists,
+                trackEditor: _trackEditor,
                 queue: widget.dependencies.playbackQueue,
                 compareAudio: widget.dependencies.audioComparison == null
                     ? null
@@ -214,6 +220,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.libraryVariants,
       this.feedbackRepository,
       this.playlists,
+      this.trackEditor,
       this.queue,
       this.compareAudio});
   final AppearanceController? appearance;
@@ -227,6 +234,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
   final LibraryVariantRepository? libraryVariants;
   final TrackUserStateRepository? feedbackRepository;
   final PlaylistRepository? playlists;
+  final AndroidTrackEditor? trackEditor;
   final PlaybackQueueService? queue;
   final Future<void> Function(BuildContext, String, LibraryVariantEvidence)?
       compareAudio;
@@ -360,6 +368,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
         feedback: feedback,
         queue: queue,
         playlists: widget.playlists,
+        editor: widget.trackEditor,
         nowPlaying: nowPlaying);
   }
 
@@ -400,6 +409,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                 player: widget.player,
                 queue: queue,
                 playlists: widget.playlists,
+                editor: widget.trackEditor,
                 stop: widget.stop))),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
@@ -448,9 +458,14 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                 player: widget.player,
                 queue: queue,
                 playlists: playlists,
+                editor: widget.trackEditor,
                 stop: widget.stop)),
-        button('Плейлисты',
-            (_) => AndroidPlaylistsScreen(repository: playlists, queue: queue)),
+        button(
+            'Плейлисты',
+            (_) => AndroidPlaylistsScreen(
+                repository: playlists,
+                queue: queue,
+                editor: widget.trackEditor)),
         button('Очередь', (_) => AndroidQueueScreen(queue: queue)),
       ]),
     );
@@ -834,47 +849,55 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                       final track = state.currentTrack;
                       if (track == null) return const SizedBox.shrink();
                       final compact = MediaQuery.sizeOf(context).height < 500;
-                      return Material(
-                          color: Theme.of(context).colorScheme.surfaceContainer,
-                          child: Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                              child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Row(children: [
-                                      Expanded(
-                                          child: _nowPlayingSummary(track)),
-                                      if (compact) ..._playbackButtons(state),
-                                      if (state.status ==
-                                          PlayerPlaybackStatus.loading)
-                                        const Padding(
-                                            padding: EdgeInsets.all(8),
-                                            child: SizedBox.square(
-                                                dimension: 18,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                        strokeWidth: 2))),
-                                    ]),
-                                    if (state.hasError)
-                                      const Text(
-                                          'Не удалось открыть трек. Выберите файл заново через +.',
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis),
-                                    Row(children: [
-                                      Expanded(
-                                          child: AndroidPlaybackProgress(
-                                              key: const ValueKey(
-                                                  'android-mini-player-progress'),
-                                              player: widget.player,
-                                              state: state)),
-                                      _nowPlayingFeedback(track),
-                                    ]),
-                                    if (!compact)
-                                      Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: _playbackButtons(state)),
-                                  ])));
+                      return AndroidTrackDetails(
+                          track: track,
+                          editor: widget.trackEditor,
+                          builder: (context, track) => Material(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainer,
+                              child: Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(children: [
+                                          Expanded(
+                                              child: _nowPlayingSummary(track)),
+                                          if (compact)
+                                            ..._playbackButtons(state),
+                                          if (state.status ==
+                                              PlayerPlaybackStatus.loading)
+                                            const Padding(
+                                                padding: EdgeInsets.all(8),
+                                                child: SizedBox.square(
+                                                    dimension: 18,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                            strokeWidth: 2))),
+                                        ]),
+                                        if (state.hasError)
+                                          const Text(
+                                              'Не удалось открыть трек. Выберите файл заново через +.',
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis),
+                                        Row(children: [
+                                          Expanded(
+                                              child: AndroidPlaybackProgress(
+                                                  key: const ValueKey(
+                                                      'android-mini-player-progress'),
+                                                  player: widget.player,
+                                                  state: state)),
+                                          _nowPlayingFeedback(track),
+                                        ]),
+                                        if (!compact)
+                                          Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              children:
+                                                  _playbackButtons(state)),
+                                      ]))));
                     }),
             ])),
       );

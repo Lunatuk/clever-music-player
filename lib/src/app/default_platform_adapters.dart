@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../android/android_custom_artwork_service.dart';
 import '../android/android_media_controls.dart';
 import '../android/android_source_fingerprint_probe.dart';
 
@@ -52,7 +53,9 @@ final class DefaultAppPlatformAdapters implements AppPlatformAdapters {
         metadataReader: const AudioMetadataReaderService(),
         artworkCache: cache,
         directoryPicker: const FilePickerDirectoryPickerService(),
-        customArtwork: FilePickerCustomArtworkService(artworkCache: cache),
+        customArtwork: platform == AppHostPlatform.android
+            ? AndroidCustomArtworkService(cache: cache)
+            : FilePickerCustomArtworkService(artworkCache: cache),
         sourceFingerprintProbeFactory: () => platform == AppHostPlatform.android
             ? RoutedSourceFingerprintProbe(
                 files: FileSourceFingerprintProbe(),

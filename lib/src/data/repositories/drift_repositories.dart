@@ -193,6 +193,7 @@ final class DriftLibraryRepository
 final class DriftTrackRepository
     implements
         TrackRepository,
+        TrackDetailsRepository,
         TrackScanRepository,
         TrackContentHashRepository,
         TrackImportRepository,
@@ -460,6 +461,14 @@ final class DriftTrackRepository
 
     return row == null ? null : trackFromRow(row);
   }
+
+  @override
+  Stream<Track?> watchTrackById(int trackId) =>
+      (_database.select(_database.tracks)
+            ..where((table) => table.id.equals(trackId)))
+          .watchSingleOrNull()
+          .map((row) => row == null ? null : trackFromRow(row))
+          .distinct();
 
   @override
   Future<Track?> findByStableId(String stableId) async {

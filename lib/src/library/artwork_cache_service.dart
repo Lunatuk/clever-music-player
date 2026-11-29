@@ -76,7 +76,10 @@ final class AppSupportArtworkCacheService implements ArtworkCacheService {
       throw StateError('Выбранный файл обложки не существует.');
     }
 
-    final bytes = await imageFile.readAsBytes();
+    return saveCustomArtworkBytes(await imageFile.readAsBytes());
+  }
+
+  Future<CachedArtwork> saveCustomArtworkBytes(Uint8List bytes) async {
     if (bytes.isEmpty) {
       throw FormatException('Выбранный файл обложки пуст.');
     }
@@ -93,6 +96,7 @@ final class AppSupportArtworkCacheService implements ArtworkCacheService {
       directory: await _resolveCustomArtworkDirectory(),
       bytes: bytes,
       mimeType: mimeType,
+      atomic: true,
     );
   }
 
@@ -100,6 +104,7 @@ final class AppSupportArtworkCacheService implements ArtworkCacheService {
     required Directory directory,
     required Uint8List bytes,
     required String? mimeType,
+    bool atomic = false,
   }) async {
     final hash = sha256Hex(bytes);
     final resolvedMimeType = mimeType ?? _mimeTypeFromMagicBytes(bytes);
@@ -116,7 +121,19 @@ final class AppSupportArtworkCacheService implements ArtworkCacheService {
 
     await directory.create(recursive: true);
     final file = File(p.join(directory.path, '$hash.$extension'));
-    await file.writeAsBytes(bytes, flush: true);
+    if (atomic) {
+      final staging = await directory.createTemp('.cover-');
+      final temporary = File(p.join(staging.path, 'image'));
+      try {
+        await temporary.writeAsBytes(bytes, flush: true);
+        await temporary.rename(file.path);
+      } finally {
+        if (await temporary.exists()) await temporary.delete();
+        await staging.delete();
+      }
+    } else {
+      await file.writeAsBytes(bytes, flush: true);
+    }
 
     return CachedArtwork(
       path: file.path,

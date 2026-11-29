@@ -5,8 +5,9 @@ import '../domain/models/track_user_state.dart';
 import '../domain/repositories/playlist_repository.dart';
 import '../queue/playback_queue_service.dart';
 import 'android_playlists_screen.dart';
+import 'android_track_editor.dart';
 
-enum _TrackAction { like, dislike, playNext, queue, playlist }
+enum _TrackAction { like, dislike, playNext, queue, playlist, edit }
 
 TrackFeedback? androidTrackFeedback(TrackUserState? state) {
   if (state?.isHidden == true) return TrackFeedback.dislike;
@@ -20,6 +21,7 @@ final class AndroidTrackActions extends StatelessWidget {
     required this.feedback,
     required this.queue,
     this.playlists,
+    this.editor,
     this.nowPlaying = false,
   });
 
@@ -27,6 +29,7 @@ final class AndroidTrackActions extends StatelessWidget {
   final TrackFeedback? feedback;
   final PlaybackQueueService queue;
   final PlaylistRepository? playlists;
+  final AndroidTrackEditor? editor;
   final bool nowPlaying;
 
   Future<void> _apply(BuildContext context, _TrackAction action) async {
@@ -41,6 +44,9 @@ final class AndroidTrackActions extends StatelessWidget {
               playNext: action == _TrackAction.playNext);
         case _TrackAction.playlist:
           await addAndroidTrackToPlaylist(context, playlists!, track);
+          return;
+        case _TrackAction.edit:
+          await editor?.open(context, track);
           return;
       }
       if (queue.state.lastError != null) {
@@ -91,6 +97,9 @@ final class AndroidTrackActions extends StatelessWidget {
           PopupMenuItem(
               value: _TrackAction.playlist, child: Text('Добавить в плейлист')),
         ],
+        if (editor != null)
+          const PopupMenuItem(
+              value: _TrackAction.edit, child: Text('Редактировать трек')),
       ],
     );
   }

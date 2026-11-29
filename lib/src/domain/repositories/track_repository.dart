@@ -55,6 +55,10 @@ abstract interface class TrackRepository {
   Future<void> deleteTrack(int id);
 }
 
+abstract interface class TrackDetailsRepository {
+  Stream<Track?> watchTrackById(int trackId);
+}
+
 abstract interface class TrackScanRepository {
   Future<void> markTracksSeen({
     required Iterable<int> trackIds,

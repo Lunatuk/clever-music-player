@@ -16,6 +16,7 @@ import '../ui/track_display_helpers.dart';
 import 'android_playback_progress.dart';
 import 'android_queue_screen.dart';
 import 'android_track_actions.dart';
+import 'android_track_editor.dart';
 
 typedef _TransportState = ({bool playing, PlayerPlaybackStatus status});
 
@@ -28,12 +29,14 @@ final class AndroidNowPlayingScreen extends StatefulWidget {
     required this.player,
     required this.queue,
     this.playlists,
+    this.editor,
     this.stop,
   });
 
   final PlayerService player;
   final PlaybackQueueService queue;
   final PlaylistRepository? playlists;
+  final AndroidTrackEditor? editor;
   final Future<void> Function()? stop;
 
   @override
@@ -136,39 +139,48 @@ final class _AndroidNowPlayingScreenState
                     return const Center(
                         child: Text('Выберите трек в медиатеке.'));
                   }
-                  final artwork = TrackArtwork(
-                    track: track,
-                    size: coverSize,
-                    borderRadius: AppearanceTokens.of(context).coverRadius,
-                  );
-                  final controls = _controls(track);
-                  return wide
-                      ? Row(
-                          children: [
-                            Expanded(flex: 4, child: Center(child: artwork)),
-                            const SizedBox(width: 24),
-                            Expanded(flex: 6, child: controls),
-                          ],
-                        )
-                      : Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 480),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(minHeight: height),
-                              child: Column(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 22),
-                                      child: artwork),
-                                  controls,
-                                ],
-                              ),
-                            ),
-                          ),
+                  return AndroidTrackDetails(
+                      track: track,
+                      editor: widget.editor,
+                      builder: (context, track) {
+                        final artwork = TrackArtwork(
+                          track: track,
+                          size: coverSize,
+                          borderRadius:
+                              AppearanceTokens.of(context).coverRadius,
                         );
+                        final controls = _controls(track);
+                        return wide
+                            ? Row(
+                                children: [
+                                  Expanded(
+                                      flex: 4, child: Center(child: artwork)),
+                                  const SizedBox(width: 24),
+                                  Expanded(flex: 6, child: controls),
+                                ],
+                              )
+                            : Center(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 480),
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        BoxConstraints(minHeight: height),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Padding(
+                                            padding: const EdgeInsets.only(
+                                                bottom: 22),
+                                            child: artwork),
+                                        controls,
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                      });
                 },
               ),
             );
@@ -230,6 +242,7 @@ final class _AndroidNowPlayingScreenState
                     feedback: feedback,
                     queue: queue,
                     playlists: widget.playlists,
+                    editor: widget.editor,
                     nowPlaying: true),
               ],
             ),

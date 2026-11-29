@@ -46,6 +46,7 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pickAudio" -> pickAudio(result)
+                    "pickArtwork" -> pickArtwork(result)
                     "pickAudioFolder" -> pickAudioFolder(result)
                     "pickDownloadFolder" -> pickAudioFolder(result, forDownload = true)
                     "inspectDownloadFolder" -> onWorker(result) {
@@ -328,12 +329,61 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         }
     }
 
+    private fun pickArtwork(result: MethodChannel.Result) {
+        if (pickerResult != null) {
+            result.error("busy", "Системный выбор файла уже открыт.", null)
+            return
+        }
+        pickerResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            val activity = activityBinding?.activity ?: error("no_activity")
+            activity.startActivityForResult(intent, PICK_ARTWORK)
+        } catch (_: Exception) {
+            pickerResult = null
+            result.error("picker_unavailable", "Системный выбор обложки недоступен.", null)
+        }
+    }
+
+    private fun readPickedArtwork(uri: Uri?, result: MethodChannel.Result) {
+        worker.execute {
+            try {
+                require(uri != null && uri.scheme == "content" && !uri.authority.isNullOrEmpty())
+                val bytes = contentResolver.openInputStream(uri)?.use { PickedArtwork.read(it) }
+                    ?: error("unreadable_image")
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val width = bounds.outWidth
+                val height = bounds.outHeight
+                require(width in 1..12000 && height in 1..12000 && width.toLong() * height <= 32_000_000)
+                require(bounds.outMimeType in setOf("image/jpeg", "image/png", "image/webp"))
+                val preview = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = 8 }) ?: error("invalid_image")
+                preview.recycle()
+                mainHandler.post { if (!destroyed) result.success(bytes) }
+            } catch (_: Exception) {
+                mainHandler.post { if (!destroyed) result.error("invalid_artwork",
+                    "Не удалось прочитать обложку. Выберите PNG, JPEG или WebP до 12 МБ.", null) }
+            }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != PICK_AUDIO && requestCode != PICK_FOLDER && requestCode != PICK_DOWNLOAD_FOLDER) return false
+        if (requestCode != PICK_AUDIO && requestCode != PICK_FOLDER && requestCode != PICK_DOWNLOAD_FOLDER &&
+            requestCode != PICK_ARTWORK) return false
         val result = pickerResult ?: return true
         pickerResult = null
         if (resultCode != Activity.RESULT_OK || data == null) {
             result.success(null)
+            return true
+        }
+        if (requestCode == PICK_ARTWORK) {
+            readPickedArtwork(data.data, result)
             return true
         }
         if (requestCode == PICK_FOLDER || requestCode == PICK_DOWNLOAD_FOLDER) {
@@ -570,6 +620,7 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         const val PICK_AUDIO = 417
         const val PICK_FOLDER = 418
         const val PICK_DOWNLOAD_FOLDER = 419
+        const val PICK_ARTWORK = 420
         const val MAX_SELECTION = 64
     }
 }
