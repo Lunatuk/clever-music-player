@@ -21,6 +21,19 @@ final class AppearanceTokens extends ThemeExtension<AppearanceTokens> {
       required this.rowPadding,
       required this.coverRadius,
       required this.motion});
+
+  factory AppearanceTokens.fromSettings(
+      AppearanceSettings settings, Color muted) {
+    final accent = Color(0xff000000 | settings.accentRgb);
+    return AppearanceTokens(
+      accent: accent,
+      onAccent: readableOn(accent),
+      muted: muted,
+      rowPadding: settings.compact ? 6 : 10,
+      coverRadius: settings.coverRadius.toDouble(),
+      motion: settings.motion,
+    );
+  }
   final Color accent, onAccent, muted;
   final double rowPadding, coverRadius;
   final AppearanceMotion motion;
@@ -94,13 +107,7 @@ ThemeData createAppearanceTheme(
           surfaceContainerLow: panel,
           surfaceContainerHighest:
               dark ? const Color(0xff303030) : const Color(0xffdddddd));
-  final tokens = AppearanceTokens(
-      accent: accent,
-      onAccent: readableOn(accent),
-      muted: muted,
-      rowPadding: settings.compact ? 6 : 10,
-      coverRadius: settings.coverRadius.toDouble(),
-      motion: settings.motion);
+  final tokens = AppearanceTokens.fromSettings(settings, muted);
   return ThemeData(
       useMaterial3: true,
       fontFamily: fontFamily,

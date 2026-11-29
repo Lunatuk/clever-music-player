@@ -3,6 +3,9 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:clever_music_player/src/app/clever_music_player_app.dart';
 import 'package:clever_music_player/src/app/dependency_scope.dart';
+import 'package:clever_music_player/src/appearance/appearance_controller.dart';
+import 'package:clever_music_player/src/appearance/appearance_settings.dart';
+import 'package:clever_music_player/src/appearance/appearance_theme.dart';
 import 'package:clever_music_player/src/data/drift/app_database.dart';
 import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
 import 'package:clever_music_player/src/library_sync/yandex_connection_controller.dart';
@@ -24,6 +27,7 @@ import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:clever_music_player/src/smtc/smtc_service.dart';
+import 'package:clever_music_player/src/ui/player/bottom_player_bar.dart';
 import 'package:clever_music_player/src/ui/track_artwork.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +38,107 @@ import 'support/library_variant_repository_fake.dart';
 import 'support/yandex_connection_fixture.dart';
 
 void main() {
+  testWidgets('desktop appearance applies while playing and survives reopening',
+      (tester) async {
+    await _setLargeSurface(tester);
+    final renamed = _testTrack(title: 'Light and Sound');
+    final fixture = await _HomeScreenFixture.create(seedTracks: [renamed]);
+    _addFixtureTearDown(tester, fixture);
+    final settings = fixture.dependencies.repositories.settings;
+    final appearance = AppearanceController(
+        settings: settings, defaults: desktopAppearanceDefaults);
+    addTearDown(appearance.dispose);
+    await appearance.initialize();
+    await fixture.pump(tester, appearance: appearance);
+
+    final bar = find.byType(BottomPlayerBar);
+    ThemeData theme() => Theme.of(tester.element(bar));
+    final originalColor = theme().colorScheme.primary;
+    expect(theme().brightness, Brightness.dark);
+    expect(originalColor, const Color(0xff8ea2ff));
+
+    await tester.tap(find.byKey(const ValueKey('nav-music')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Light and S');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Light and Sound'));
+    await tester.pumpAndSettle();
+    expect(fixture.player.state.isPlaying, isTrue);
+
+    final trackArt = find.byWidgetPredicate(
+        (widget) => widget is TrackArtwork && widget.size == 44);
+    final originalRow = tester
+        .getSize(
+            find.ancestor(of: trackArt, matching: find.byType(InkWell)).first)
+        .height;
+
+    await tester.tap(find.byTooltip('Настройки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Настроить оформление'));
+    await tester.pumpAndSettle();
+    final editor = tester.element(find.text('Внешний вид').last);
+    await tester.tap(find.byKey(const ValueKey('appearance-mode-dark')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Светлая').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Мятный'));
+    await tester.pumpAndSettle();
+    final compact = find.widgetWithText(SwitchListTile, 'Компактные строки');
+    await tester.ensureVisible(compact);
+    await tester.tap(compact);
+    await tester.pumpAndSettle();
+    final radius = find.byKey(const ValueKey('appearance-radius'));
+    await tester.ensureVisible(radius);
+    tester.widget<Slider>(radius).onChanged!(0);
+    await tester.pumpAndSettle();
+    final motion = find.byKey(const ValueKey('appearance-motion-normal'));
+    await tester.ensureVisible(motion);
+    await tester.tap(motion);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Выключены'));
+    await tester.pumpAndSettle();
+    await appearance.close();
+
+    Navigator.of(editor).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-music')));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        'Light and S');
+    expect(theme().brightness, Brightness.light);
+    expect(theme().colorScheme.primary, isNot(originalColor));
+    expect(AppearanceTokens.of(tester.element(bar)).accent,
+        const Color(0xff70d9b4));
+    expect(
+        tester
+            .widget<MaterialApp>(find.byType(MaterialApp))
+            .themeAnimationDuration,
+        Duration.zero);
+    expect(tester.widget<TrackArtwork>(trackArt).borderRadius, 0);
+    expect(
+        tester
+            .getSize(find
+                .ancestor(of: trackArt, matching: find.byType(InkWell))
+                .first)
+            .height,
+        lessThan(originalRow));
+    expect(fixture.player.state.currentTrack?.id, renamed.id);
+    expect(fixture.player.state.isPlaying, isTrue);
+
+    final reopened = AppearanceController(
+        settings: settings, defaults: desktopAppearanceDefaults);
+    addTearDown(reopened.dispose);
+    await reopened.initialize();
+    expect(reopened.value, appearance.value);
+    await reopened.reset();
+    expect(
+        AppearanceSettings.decode(
+            await settings.readString(AppearanceSettings.storageKey)),
+        desktopAppearanceDefaults);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('desktop search and playback retain a single entry per group',
       (tester) async {
     await _setLargeSurface(tester);
@@ -1672,11 +1777,12 @@ final class _HomeScreenFixture {
     );
   }
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(WidgetTester tester,
+      {AppearanceController? appearance}) async {
     await tester.pumpWidget(
       AppDependenciesScope(
         dependencies: dependencies,
-        child: const CleverMusicPlayerApp(),
+        child: CleverMusicPlayerApp(appearance: appearance),
       ),
     );
     await tester.pumpAndSettle();

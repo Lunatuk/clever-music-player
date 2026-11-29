@@ -10,6 +10,7 @@ import 'src/diagnostics/diagnostics_service.dart';
 import 'src/app/app_bootstrap.dart';
 import 'src/app/default_platform_adapters.dart';
 import 'src/android/android_preview_app.dart';
+import 'src/appearance/appearance_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -49,34 +50,40 @@ Future<void> _startApplication(
   runApp(
     Platform.isAndroid
         ? AndroidPreviewApp(dependencies: dependencies)
-        : _DependencyRoot(
-            dependencies: dependencies,
-            child: const CleverMusicPlayerApp(),
-          ),
+        : _DependencyRoot(dependencies: dependencies),
   );
 }
 
 final class _DependencyRoot extends StatefulWidget {
-  const _DependencyRoot({
-    required this.dependencies,
-    required this.child,
-  });
+  const _DependencyRoot({required this.dependencies});
 
   final AppDependencies dependencies;
-  final Widget child;
 
   @override
   State<_DependencyRoot> createState() => _DependencyRootState();
 }
 
 final class _DependencyRootState extends State<_DependencyRoot> {
+  late final AppearanceController _appearance;
+
+  @override
+  void initState() {
+    super.initState();
+    _appearance = AppearanceController(
+      settings: widget.dependencies.repositories.settings,
+      defaults: desktopAppearanceDefaults,
+    );
+    unawaited(_appearance.initialize());
+  }
+
   @override
   void dispose() {
-    unawaited(widget.dependencies
-        .dispose()
+    final appearanceClosing = _appearance.close();
+    _appearance.dispose();
+    unawaited(appearanceClosing
+        .whenComplete(widget.dependencies.dispose)
         .catchError((Object error, StackTrace stack) {
-      // The owner already reported each cleanup failure. Widget disposal cannot
-      // await shutdown; hosts that need a drain must await AppDependencies.dispose.
+      // The owner has already reported its cleanup failure.
     }));
     super.dispose();
   }
@@ -85,7 +92,7 @@ final class _DependencyRootState extends State<_DependencyRoot> {
   Widget build(BuildContext context) {
     return AppDependenciesScope(
       dependencies: widget.dependencies,
-      child: widget.child,
+      child: CleverMusicPlayerApp(appearance: _appearance),
     );
   }
 }

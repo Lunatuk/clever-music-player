@@ -8,9 +8,14 @@ enum AppearanceFailure { load, save }
 /// Optimistic visual updates, ordered durable writes, and drained shutdown.
 /// A null store is an isolated in-memory controller for the design gallery.
 final class AppearanceController extends ChangeNotifier {
-  AppearanceController({SettingsRepository? settings}) : _settings = settings;
+  AppearanceController({
+    SettingsRepository? settings,
+    this.defaults = const AppearanceSettings(),
+  })  : _settings = settings,
+        _value = defaults;
   final SettingsRepository? _settings;
-  AppearanceSettings _value = const AppearanceSettings();
+  final AppearanceSettings defaults;
+  AppearanceSettings _value;
   AppearanceSettings get value => _value;
   AppearanceFailure? failure;
   bool initialized = false;
@@ -26,7 +31,7 @@ final class AppearanceController extends ChangeNotifier {
     try {
       final raw = await _settings?.readString(AppearanceSettings.storageKey);
       if (!_closed && revision == _revision) {
-        _value = AppearanceSettings.decode(raw);
+        _value = AppearanceSettings.decode(raw, defaults: defaults);
         failure = null;
       }
     } catch (_) {
@@ -75,7 +80,7 @@ final class AppearanceController extends ChangeNotifier {
     return update(value);
   }
 
-  Future<void> reset() => update(const AppearanceSettings());
+  Future<void> reset() => update(defaults);
   void _notify() {
     if (!_closed && !_disposed) notifyListeners();
   }

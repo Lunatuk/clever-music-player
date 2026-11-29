@@ -5,8 +5,13 @@ import 'appearance_settings.dart';
 import 'appearance_theme.dart';
 
 final class AppearanceSettingsScreen extends StatelessWidget {
-  const AppearanceSettingsScreen({super.key, required this.controller});
+  const AppearanceSettingsScreen({
+    super.key,
+    required this.controller,
+    this.inheritTheme = false,
+  });
   final AppearanceController controller;
+  final bool inheritTheme;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
       listenable: controller,
@@ -18,7 +23,9 @@ final class AppearanceSettingsScreen extends StatelessWidget {
                 ? Brightness.light
                 : Brightness.dark;
         return Theme(
-            data: createAppearanceTheme(value, brightness),
+            data: inheritTheme
+                ? Theme.of(context)
+                : createAppearanceTheme(value, brightness),
             child: Builder(
                 builder: (context) => Scaffold(
                     appBar: AppBar(title: const Text('Внешний вид')),
@@ -79,7 +86,13 @@ final class AppearanceSettingsScreen extends StatelessWidget {
                                                 spacing: 8,
                                                 runSpacing: 8,
                                                 children: [
-                                                  for (final e in const {
+                                                  for (final e in {
+                                                    if (controller.defaults
+                                                            .accentRgb !=
+                                                        0xffcc33)
+                                                      controller.defaults
+                                                              .accentRgb:
+                                                          'Исходный',
                                                     0xffcc33: 'Жёлтый',
                                                     0xff7474: 'Коралловый',
                                                     0xb4a2ff: 'Лавандовый',

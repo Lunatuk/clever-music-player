@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+import '../../appearance/appearance_theme.dart';
 import '../../domain/models/models.dart';
 import '../../player/player_progress.dart';
 import '../../player/player_service.dart';
@@ -311,12 +312,13 @@ final class _NowPlayingSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final coverRadius = AppearanceTokens.of(context).coverRadius;
 
     return Row(
       children: [
         DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(coverRadius),
             border: Border.all(
               color: colorScheme.outlineVariant.withValues(alpha: 0.45),
             ),
@@ -324,7 +326,7 @@ final class _NowPlayingSummary extends StatelessWidget {
           child: TrackArtwork(
             track: track,
             size: 54,
-            borderRadius: 12,
+            borderRadius: coverRadius,
           ),
         ),
         const SizedBox(width: 12),

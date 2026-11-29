@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../app/dependency_scope.dart';
+import '../../appearance/appearance_controller.dart';
+import '../../appearance/appearance_settings_screen.dart';
+import '../../appearance/appearance_theme.dart';
 import '../../diagnostics/diagnostics_service.dart';
 import '../../domain/models/models.dart';
 import '../../domain/repositories/repositories.dart';
@@ -42,7 +45,8 @@ const int _playlistsPageIndex = 2;
 const int _settingsPageIndex = 3;
 
 final class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.appearance});
+  final AppearanceController? appearance;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -397,6 +401,7 @@ final class _HomeScreenState extends State<HomeScreen> {
         );
       default:
         return _SettingsPage(
+          appearance: widget.appearance,
           folders: folders,
           folderLoadError: folderLoadError,
           scanController: _libraryController!,
@@ -800,6 +805,7 @@ final class _NavigationShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final appearance = AppearanceTokens.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final forceCompact = constraints.maxWidth < 820;
@@ -816,8 +822,8 @@ final class _NavigationShell extends StatelessWidget {
             const VerticalDivider(width: 1),
             Expanded(
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                reverseDuration: const Duration(milliseconds: 140),
+                duration: appearance.duration(context, 180),
+                reverseDuration: appearance.duration(context, 140),
                 switchInCurve: Curves.easeOutCubic,
                 switchOutCurve: Curves.easeOutCubic,
                 layoutBuilder: (currentChild, previousChildren) {
@@ -903,7 +909,7 @@ final class _NavigationSidebar extends StatelessWidget {
     final width = isCompact ? 72.0 : 208.0;
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
+      duration: AppearanceTokens.of(context).duration(context, 180),
       curve: Curves.easeOutCubic,
       width: width,
       child: Material(
@@ -996,7 +1002,7 @@ final class _NavigationSidebarItem extends StatelessWidget {
         : Colors.transparent;
 
     final content = AnimatedContainer(
-      duration: const Duration(milliseconds: 160),
+      duration: AppearanceTokens.of(context).duration(context, 160),
       curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         color: background,
@@ -1401,6 +1407,7 @@ final class _PlaylistsPage extends StatelessWidget {
 
 final class _SettingsPage extends StatelessWidget {
   const _SettingsPage({
+    required this.appearance,
     required this.folders,
     required this.folderLoadError,
     required this.scanController,
@@ -1420,6 +1427,7 @@ final class _SettingsPage extends StatelessWidget {
     required this.yandexUpdate,
   });
 
+  final AppearanceController? appearance;
   final List<LibraryFolder> folders;
   final Object? folderLoadError;
   final LibraryController scanController;
@@ -1452,6 +1460,28 @@ final class _SettingsPage extends StatelessWidget {
                   subtitle: 'Управление библиотекой и служебная информация',
                 ),
                 const SizedBox(height: 22),
+                if (appearance case final controller?) ...[
+                  _SettingsSection(
+                    title: 'Внешний вид',
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.palette_outlined),
+                        label: const Text('Настроить оформление'),
+                        onPressed: () => Navigator.of(context).push(
+                          appearanceRoute(
+                            context,
+                            (_) => AppearanceSettingsScreen(
+                              controller: controller,
+                              inheritTheme: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 if (playerService is PlaybackTransitions) ...[
                   _SettingsSection(
                     title: 'Переходы между треками',
@@ -2602,6 +2632,7 @@ final class _PlaylistEntryTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final unavailableReason = entry.unavailableReason;
+    final appearance = AppearanceTokens.of(context);
     final isUnavailable = unavailableReason != null;
     final subtitle = isUnavailable
         ? '$unavailableReason - ${buildTrackMetadataSubtitle(entry.track)}'
@@ -2625,7 +2656,8 @@ final class _PlaylistEntryTile extends StatelessWidget {
         onTap: onPlay,
         borderRadius: BorderRadius.circular(20),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          padding: EdgeInsets.fromLTRB(
+              14, appearance.rowPadding, 8, appearance.rowPadding),
           child: Row(
             children: [
               Stack(
@@ -2634,11 +2666,12 @@ final class _PlaylistEntryTile extends StatelessWidget {
                   TrackArtwork(
                     track: entry.track,
                     size: 44,
-                    borderRadius: 14,
+                    borderRadius: appearance.coverRadius,
                   ),
                   if (isUnavailable || isCurrent)
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius:
+                          BorderRadius.circular(appearance.coverRadius),
                       child: ColoredBox(
                         color: Colors.black.withValues(alpha: 0.42),
                         child: SizedBox.square(
@@ -2917,6 +2950,7 @@ final class _AddTracksToPlaylistDialogState
   @override
   Widget build(BuildContext context) {
     final filteredTracks = _filteredTracks();
+    final coverRadius = AppearanceTokens.of(context).coverRadius;
 
     return AlertDialog(
       title: const Text('Добавить треки'),
@@ -2976,11 +3010,12 @@ final class _AddTracksToPlaylistDialogState
                               TrackArtwork(
                                 track: track,
                                 size: 40,
-                                borderRadius: 12,
+                                borderRadius: coverRadius,
                               ),
                               if (isAdded)
                                 ClipRRect(
-                                  borderRadius: BorderRadius.circular(12),
+                                  borderRadius:
+                                      BorderRadius.circular(coverRadius),
                                   child: ColoredBox(
                                     color: Colors.black.withValues(alpha: 0.42),
                                     child: const SizedBox.square(
@@ -4299,6 +4334,7 @@ final class _TrackListTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final isMissing = track.isMissing;
+    final appearance = AppearanceTokens.of(context);
     final subtitle = isMissing
         ? 'Отсутствует - ${buildTrackMetadataSubtitle(track)}'
         : buildTrackMetadataSubtitle(track);
@@ -4405,7 +4441,8 @@ final class _TrackListTile extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(20),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          padding: EdgeInsets.fromLTRB(
+              14, appearance.rowPadding, 8, appearance.rowPadding),
           child: Row(
             children: [
               Stack(
@@ -4417,11 +4454,12 @@ final class _TrackListTile extends StatelessWidget {
                     TrackArtwork(
                       track: track,
                       size: 44,
-                      borderRadius: 14,
+                      borderRadius: appearance.coverRadius,
                     ),
                   if (isMissing || isCurrent)
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius:
+                          BorderRadius.circular(appearance.coverRadius),
                       child: ColoredBox(
                         color: Colors.black.withValues(alpha: 0.42),
                         child: SizedBox.square(

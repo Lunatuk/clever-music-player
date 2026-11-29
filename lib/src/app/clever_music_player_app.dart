@@ -1,41 +1,84 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../appearance/appearance_controller.dart';
+import '../appearance/appearance_settings.dart';
+import '../appearance/appearance_theme.dart';
 import '../ui/screens/home_screen.dart';
 
+const desktopAppearanceDefaults = AppearanceSettings(
+  accentRgb: 0x8ea2ff,
+  coverRadius: 14,
+);
+
 final class CleverMusicPlayerApp extends StatelessWidget {
-  const CleverMusicPlayerApp({super.key});
+  const CleverMusicPlayerApp({super.key, this.appearance});
+  final AppearanceController? appearance;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'Умный музыкальный плеер',
-        debugShowCheckedModeBanner: false,
-        themeMode: ThemeMode.dark,
-        scrollBehavior: const _DesktopScrollBehavior(),
-        darkTheme: createDarkTheme(),
-        home: const HomeScreen(),
-      );
-
-  static ThemeData createDarkTheme({String? fontFamily}) {
-    final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xff7c5cff),
-      brightness: Brightness.dark,
-    ).copyWith(
-      primary: const Color(0xff8ea2ff),
-      onPrimary: const Color(0xff111735),
-      secondary: const Color(0xffff7ab6),
-      onSecondary: const Color(0xff32101f),
-      tertiary: const Color(0xff73d4ff),
-      onTertiary: const Color(0xff071d28),
-      surface: const Color(0xff101116),
-      onSurface: const Color(0xfff3f0f7),
-      surfaceContainerLowest: const Color(0xff0b0c10),
-      surfaceContainerLow: const Color(0xff161821),
-      surfaceContainer: const Color(0xff1d202a),
-      surfaceContainerHigh: const Color(0xff252936),
-      surfaceContainerHighest: const Color(0xff303543),
-      outlineVariant: const Color(0xff444a5f),
+  Widget build(BuildContext context) {
+    final controller = appearance;
+    final home = HomeScreen(appearance: controller);
+    if (controller == null) {
+      return _buildApp(context, desktopAppearanceDefaults, home);
+    }
+    return ListenableBuilder(
+      listenable: controller,
+      child: home,
+      builder: (context, child) => _buildApp(context, controller.value, child!),
     );
+  }
+
+  Widget _buildApp(
+      BuildContext context, AppearanceSettings settings, Widget home) {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ??
+        WidgetsBinding.instance.platformDispatcher.accessibilityFeatures
+            .disableAnimations;
+    return MaterialApp(
+      title: 'Умный музыкальный плеер',
+      debugShowCheckedModeBanner: false,
+      themeMode: appearanceThemeMode(settings.mode),
+      themeAnimationDuration:
+          reduceMotion ? Duration.zero : appearanceDuration(settings.motion),
+      scrollBehavior: const _DesktopScrollBehavior(),
+      theme: _createTheme(settings, Brightness.light),
+      darkTheme: _createTheme(settings, Brightness.dark),
+      home: home,
+    );
+  }
+
+  static ThemeData createDarkTheme({String? fontFamily}) =>
+      _createTheme(desktopAppearanceDefaults, Brightness.dark,
+          fontFamily: fontFamily);
+
+  static ThemeData _createTheme(
+      AppearanceSettings settings, Brightness brightness,
+      {String? fontFamily}) {
+    final hasOriginalAccent =
+        settings.accentRgb == desktopAppearanceDefaults.accentRgb;
+    final accent = Color(0xff000000 | settings.accentRgb);
+    final seededScheme = ColorScheme.fromSeed(
+      seedColor: hasOriginalAccent ? const Color(0xff7c5cff) : accent,
+      brightness: brightness,
+    );
+    final colorScheme = brightness == Brightness.dark
+        ? seededScheme.copyWith(
+            primary: hasOriginalAccent ? accent : null,
+            onPrimary: hasOriginalAccent ? const Color(0xff111735) : null,
+            secondary: hasOriginalAccent ? const Color(0xffff7ab6) : null,
+            onSecondary: hasOriginalAccent ? const Color(0xff32101f) : null,
+            tertiary: hasOriginalAccent ? const Color(0xff73d4ff) : null,
+            onTertiary: hasOriginalAccent ? const Color(0xff071d28) : null,
+            surface: const Color(0xff101116),
+            onSurface: const Color(0xfff3f0f7),
+            surfaceContainerLowest: const Color(0xff0b0c10),
+            surfaceContainerLow: const Color(0xff161821),
+            surfaceContainer: const Color(0xff1d202a),
+            surfaceContainerHigh: const Color(0xff252936),
+            surfaceContainerHighest: const Color(0xff303543),
+            outlineVariant: const Color(0xff444a5f),
+          )
+        : seededScheme;
     final roundedRectangle = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(18),
     );
@@ -43,6 +86,9 @@ final class CleverMusicPlayerApp extends StatelessWidget {
     return ThemeData(
       fontFamily: fontFamily,
       colorScheme: colorScheme,
+      extensions: [
+        AppearanceTokens.fromSettings(settings, colorScheme.onSurfaceVariant),
+      ],
       scaffoldBackgroundColor: colorScheme.surfaceContainerLowest,
       useMaterial3: true,
       appBarTheme: AppBarTheme(
@@ -50,7 +96,8 @@ final class CleverMusicPlayerApp extends StatelessWidget {
         foregroundColor: colorScheme.onSurface,
         elevation: 0,
         centerTitle: false,
-        titleTextStyle: const TextStyle(
+        titleTextStyle: TextStyle(
+          color: colorScheme.onSurface,
           fontSize: 18,
           fontWeight: FontWeight.w700,
         ),

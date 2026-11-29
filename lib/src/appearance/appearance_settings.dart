@@ -44,8 +44,8 @@ final class AppearanceSettings {
         'coverRadius': coverRadius,
       });
 
-  static AppearanceSettings decode(String? raw) {
-    const defaults = AppearanceSettings();
+  static AppearanceSettings decode(String? raw,
+      {AppearanceSettings defaults = const AppearanceSettings()}) {
     if (raw == null || raw.length > 4096) return defaults;
     try {
       final data = jsonDecode(raw);
