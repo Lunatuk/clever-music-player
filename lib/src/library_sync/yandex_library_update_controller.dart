@@ -112,6 +112,7 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
   bool _closed = false, _initialized = false, _refreshing = false;
   Completer<void>? _active;
   Future<void>? _initializing, _closing;
+  bool _scheduled = false;
   LibraryScanControl? _control;
   RemoteLibraryAccount? _accountInUse;
   Set<RemoteCollectionKey>? _selectionInUse;
@@ -173,6 +174,7 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
         _accountInUse = null;
         _selectionInUse = null;
         _refreshing = false;
+        _scheduled = false;
         _active = null;
         _control = null;
         _stage = YandexUpdateStage.idle;
@@ -318,10 +320,21 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
     return plan;
   }
 
-  Future<void> start({bool retryFailed = false}) async {
+  bool get canStartScheduled =>
+      supported &&
+      _initialized &&
+      !_closed &&
+      !isBusy &&
+      !connection.isBusy &&
+      connection.account != null &&
+      folderId != null &&
+      _selected.isNotEmpty;
+
+  Future<bool> start({bool retryFailed = false, bool scheduled = false}) async {
     await initialize();
-    if (_closed || isBusy) return;
+    if (_closed || isBusy || (scheduled && !canStartScheduled)) return false;
     await _run(YandexUpdateStage.refreshing, (control) async {
+      _scheduled = scheduled;
       if (!supported) {
         throw const _UpdateFailure(YandexUpdateFailure.unsupported);
       }
@@ -477,6 +490,11 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
       }
       if (_message != null) _message = _message! + _localCopiesSummary;
     });
+    return true;
+  }
+
+  void cancelScheduled() {
+    if (_scheduled) cancel();
   }
 
   void cancel() {

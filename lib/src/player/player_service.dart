@@ -1,6 +1,10 @@
 import '../domain/models/track.dart';
 import 'player_state.dart';
 
+abstract interface class PausedPlayerRestoration {
+  Future<void> restorePaused(Track track, Duration position);
+}
+
 abstract interface class PlayerService {
   PlayerState get state;
 

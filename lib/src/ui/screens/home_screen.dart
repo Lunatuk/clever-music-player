@@ -15,6 +15,7 @@ import '../../library/library_track_list.dart';
 import '../../library/library_track_variants.dart';
 import '../../library_sync/yandex_connection_controller.dart';
 import '../../library_sync/yandex_library_update_controller.dart';
+import '../../library_sync/yandex_update_schedule.dart';
 import '../../player/playback_transitions.dart';
 import '../../player/player_service.dart';
 import '../../player/player_state.dart';
@@ -432,6 +433,7 @@ final class _HomeScreenState extends State<HomeScreen> {
           diagnostics: dependencies.diagnostics,
           yandexConnection: () => dependencies.yandexConnection,
           yandexUpdate: () => dependencies.yandexUpdate,
+          yandexSchedule: dependencies.yandexSchedule,
         );
     }
   }
@@ -1425,6 +1427,7 @@ final class _SettingsPage extends StatelessWidget {
     required this.diagnostics,
     required this.yandexConnection,
     required this.yandexUpdate,
+    required this.yandexSchedule,
   });
 
   final AppearanceController? appearance;
@@ -1445,6 +1448,7 @@ final class _SettingsPage extends StatelessWidget {
   final DiagnosticsService diagnostics;
   final YandexConnectionController Function() yandexConnection;
   final YandexLibraryUpdateController Function() yandexUpdate;
+  final YandexUpdateSchedule? yandexSchedule;
 
   @override
   Widget build(BuildContext context) {
@@ -1553,7 +1557,8 @@ final class _SettingsPage extends StatelessWidget {
                     title: 'Яндекс Музыка',
                     child: YandexSettings(
                         controller: yandexConnection(),
-                        updates: yandexUpdate())),
+                        updates: yandexUpdate(),
+                        schedule: yandexSchedule)),
               ],
             ),
           ),

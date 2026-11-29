@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher;
+import 'dart:ui' show AppExitResponse, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 
@@ -10,6 +10,7 @@ import 'src/diagnostics/diagnostics_service.dart';
 import 'src/app/app_bootstrap.dart';
 import 'src/app/default_platform_adapters.dart';
 import 'src/android/android_preview_app.dart';
+import 'src/android/android_yandex_schedule.dart';
 import 'src/appearance/appearance_controller.dart';
 
 Future<void> main() async {
@@ -40,18 +41,75 @@ Future<void> main() async {
 
 Future<void> _startApplication(
     DiagnosticsService diagnostics, Stopwatch startupTimer) async {
+  if (Platform.isAndroid) await attachAndroidScheduleApp();
   final dependencies = await bootstrapApplication(
-      adapters: DefaultAppPlatformAdapters(), diagnostics: diagnostics);
+      adapters: DefaultAppPlatformAdapters(),
+      scheduleEnabled: Platform.isAndroid || Platform.isWindows,
+      diagnostics: diagnostics);
+  final schedule = dependencies.yandexSchedule;
+  if (schedule != null) {
+    unawaited(schedule.initialize());
+    if (Platform.isAndroid) unawaited(serveAndroidYandexJobs(schedule));
+  }
 
   WidgetsBinding.instance.addPostFrameCallback((_) {
     diagnostics.record(DiagnosticEvent.appReady,
         fields: {DiagnosticField.elapsedMs: startupTimer.elapsedMilliseconds});
   });
   runApp(
-    Platform.isAndroid
-        ? AndroidPreviewApp(dependencies: dependencies)
-        : _DependencyRoot(dependencies: dependencies),
+    _LifecycleHooks(
+      dependencies: dependencies,
+      child: Platform.isAndroid
+          ? AndroidPreviewApp(dependencies: dependencies)
+          : _DependencyRoot(dependencies: dependencies),
+    ),
   );
+}
+
+@pragma('vm:entry-point')
+Future<void> yandexScheduleBackground() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await serveColdAndroidYandexJobs();
+}
+
+final class _LifecycleHooks extends StatefulWidget {
+  const _LifecycleHooks({required this.dependencies, required this.child});
+  final AppDependencies dependencies;
+  final Widget child;
+  @override
+  State<_LifecycleHooks> createState() => _LifecycleHooksState();
+}
+
+final class _LifecycleHooksState extends State<_LifecycleHooks> {
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    final dependencies = widget.dependencies;
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (state == AppLifecycleState.resumed) {
+          unawaited(dependencies.yandexSchedule?.checkDesktop());
+        } else {
+          unawaited(dependencies.playbackSession?.checkpoint());
+        }
+      },
+      onExitRequested: () async {
+        await dependencies.playbackSession?.checkpoint();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 final class _DependencyRoot extends StatefulWidget {

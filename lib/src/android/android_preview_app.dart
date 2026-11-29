@@ -182,6 +182,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
                 sourceSettings: (context) => AndroidYandexSettingsScreen(
                     connection: widget.dependencies.yandexConnection,
                     updates: widget.dependencies.yandexUpdate,
+                    schedule: widget.dependencies.yandexSchedule,
                     storage: _downloadStorage,
                     media: _mediaCheck,
                     diagnostics: widget.dependencies.diagnostics),

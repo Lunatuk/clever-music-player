@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../diagnostics/diagnostics_service.dart';
 import '../library_sync/yandex_connection_controller.dart';
 import '../library_sync/yandex_library_update_controller.dart';
+import '../library_sync/yandex_update_schedule.dart';
 import '../ui/yandex_settings.dart';
 import 'android_download_storage_controller.dart';
 import 'android_download_storage_settings.dart';
@@ -19,12 +20,14 @@ final class AndroidYandexSettingsScreen extends StatefulWidget {
       {super.key,
       required this.connection,
       required this.updates,
+      this.schedule,
       required this.storage,
       required this.media,
       this.diagnostics = const NoopDiagnosticsService()});
   final DiagnosticsService diagnostics;
   final YandexConnectionController connection;
   final YandexLibraryUpdateController updates;
+  final YandexUpdateSchedule? schedule;
   final AndroidDownloadStorageController storage;
   final AndroidMediaCheckController media;
   @override
@@ -70,6 +73,7 @@ final class _AndroidYandexSettingsScreenState
                           YandexSettings(
                               controller: widget.connection,
                               updates: widget.updates,
+                              schedule: widget.schedule,
                               updateActionsBlocked: checking,
                               updateDestination: Text(selected.isEmpty
                                   ? 'Выбери или подключи папку в разделе «Хранилище загрузок» ниже.'

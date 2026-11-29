@@ -238,6 +238,7 @@ final class JustAudioPlayerService implements PlayerService {
         _defaultWindowsProgressRecoveryInterval,
     @visibleForTesting Duration windowsSyntheticProgressGrace =
         _defaultWindowsSyntheticProgressGrace,
+    @visibleForTesting DateTime Function()? windowsProgressClock,
   })  : assert(windowsProgressRecoveryInterval > Duration.zero),
         assert(windowsDiagnosticsDelay > Duration.zero),
         assert(windowsSyntheticProgressGrace >= Duration.zero),
@@ -253,6 +254,7 @@ final class JustAudioPlayerService implements PlayerService {
         _windowsDiagnosticsDelay = windowsDiagnosticsDelay,
         _windowsProgressRecoveryInterval = windowsProgressRecoveryInterval,
         _windowsSyntheticProgressGrace = windowsSyntheticProgressGrace,
+        _windowsProgressClock = windowsProgressClock ?? DateTime.now,
         _fileExists =
             fileExists ?? ((filePath) => File(filePath).existsSync()) {
     _subscriptions
@@ -272,6 +274,7 @@ final class JustAudioPlayerService implements PlayerService {
   final Duration _windowsDiagnosticsDelay;
   final Duration _windowsProgressRecoveryInterval;
   final Duration _windowsSyntheticProgressGrace;
+  final DateTime Function() _windowsProgressClock;
   final bool Function(String filePath) _fileExists;
   final StreamController<PlayerState> _stateController =
       StreamController<PlayerState>.broadcast();
@@ -1179,7 +1182,7 @@ final class JustAudioPlayerService implements PlayerService {
       return;
     }
 
-    final now = DateTime.now();
+    final now = _windowsProgressClock();
     final lastRealProgressAt = _lastWindowsRealProgressAt;
     final anchorTime = _windowsSyntheticAnchorTime;
     if (lastRealProgressAt == null || anchorTime == null) {
@@ -1204,7 +1207,7 @@ final class JustAudioPlayerService implements PlayerService {
       return;
     }
 
-    final now = DateTime.now();
+    final now = _windowsProgressClock();
     final anchorPosition = _clampPosition(position, _state.duration);
     _lastWindowsRealProgressAt = now;
     _windowsSyntheticAnchorTime = now;

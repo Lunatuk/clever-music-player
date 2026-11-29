@@ -10,7 +10,9 @@ enum AppResource {
   audioDeck,
   assetVerification,
   remoteLibrary,
-  libraryUpdate
+  libraryUpdate,
+  playbackSession,
+  updateSchedule,
 }
 
 final class AppCleanupAction {

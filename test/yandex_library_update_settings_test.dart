@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:clever_music_player/src/library_sync/yandex_download_runner.dart';
 import 'package:clever_music_player/src/app/clever_music_player_app.dart';
 import 'package:clever_music_player/src/library_sync/yandex_library_update_controller.dart';
+import 'package:clever_music_player/src/library_sync/yandex_update_schedule.dart';
 import 'package:clever_music_player/src/ui/yandex_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -12,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/library_update_fixture.dart';
+import 'support/test_audio_folders.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,7 +61,10 @@ void main() {
   }
 
   Future<void> pump(WidgetTester tester,
-      {double width = 900, double scale = 1, GlobalKey? boundary}) async {
+      {double width = 900,
+      double scale = 1,
+      GlobalKey? boundary,
+      YandexUpdateSchedule? schedule}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = Size(width, 1100);
     addTearDown(tester.view.resetPhysicalSize);
@@ -78,6 +83,7 @@ void main() {
                             padding: const EdgeInsets.all(24),
                             child: YandexSettings(
                                 controller: x.connection,
+                                schedule: schedule,
                                 updates: x.updates))))))));
     await settle(tester);
   }
@@ -134,6 +140,28 @@ void main() {
     expect(x.fakeRunner.calls, 0);
     expect(x.transport.requests, isEmpty);
   });
+  testWidgets('Android automatic schedule fits a narrow enlarged layout',
+      (tester) async {
+    final schedule = YandexUpdateSchedule(
+      settings: TestFolderSettings(),
+      updates: () => x.updates,
+      installAndroidJob: (_) async {},
+    );
+    addTearDown(schedule.close);
+    await tester.runAsync(() async {
+      await schedule.initialize();
+      await schedule.configure(
+          (enabled: true, hours: 12, unmetered: true, charging: true));
+    });
+    await pump(tester, width: 360, scale: 2, schedule: schedule);
+    final charging = find.widgetWithText(SwitchListTile, 'Только при зарядке');
+    await tester.ensureVisible(charging);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(charging).value, isTrue);
+    expect(find.text('Каждые 12 ч'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('empty folder label stays above its hint in the production theme',
       (tester) async {
     await tester.runAsync(() async {

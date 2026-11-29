@@ -13,7 +13,7 @@ import 'player_state.dart';
 /// Two independent decoders, exposed as one player to the UI and media controls.
 /// The standby decoder is silent and never writes listening history until play.
 final class TransitionPlayerService
-    implements PlayerService, PlaybackTransitions {
+    implements PlayerService, PlaybackTransitions, PausedPlayerRestoration {
   TransitionPlayerService({
     required JustAudioPlayerService first,
     required JustAudioPlayerService second,
@@ -161,6 +161,26 @@ final class TransitionPlayerService
   @override
   Future<void> playAutomatically(Track track) =>
       _selectTrack(track, automatic: true);
+
+  @override
+  Future<void> restorePaused(Track track, Duration position) =>
+      _operations.run(() async {
+        if (_disposed || _active.currentTrack != null) return;
+        final revision = ++_commandRevision;
+        final active = _active;
+        await active.prepareTrack(track);
+        if (_disposed ||
+            revision != _commandRevision ||
+            active.state.status != PlayerPlaybackStatus.paused) {
+          return;
+        }
+        final duration = active.duration;
+        if (position > Duration.zero &&
+            (duration == null || position < duration)) {
+          await active.seek(position);
+        }
+        _publish();
+      });
 
   Future<void> _selectTrack(Track track, {required bool automatic}) =>
       _operations.run(() async {

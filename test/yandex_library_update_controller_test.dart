@@ -10,6 +10,7 @@ import 'package:clever_music_player/src/library_sync/yandex_download_runner.dart
 import 'package:clever_music_player/src/library_sync/yandex_library_protocol.dart';
 import 'package:clever_music_player/src/library_sync/yandex_library_update_controller.dart';
 import 'package:clever_music_player/src/library_sync/yandex_local_copy_matcher.dart';
+import 'package:clever_music_player/src/library_sync/yandex_update_schedule.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/library_update_fixture.dart';
@@ -34,6 +35,81 @@ void main() {
   }
 
   Future<List<DownloadJob>> jobs() => x.f.repositories.downloadJobs.listJobs();
+
+  test('desktop catches up once using the saved destination and download cap',
+      () async {
+    await x.ready();
+    var now = x.f.now;
+    final settings = x.f.repositories.settings;
+    YandexUpdateSchedule scheduler() => YandexUpdateSchedule(
+        settings: settings, updates: () => x.updates, clock: () => now);
+    final original = scheduler();
+    addTearDown(original.close);
+    await original.initialize();
+    expect(x.fakeRunner.calls, 0);
+    await original
+        .configure((enabled: true, hours: 6, unmetered: true, charging: false));
+    await original.close();
+    now = now.add(const Duration(days: 3));
+
+    final reopened = scheduler();
+    addTearDown(reopened.close);
+    await reopened.initialize();
+    await reopened.checkDesktop();
+    await until(() => x.fakeRunner.calls == 1 && !x.updates.isBusy);
+    await reopened.checkDesktop();
+    expect(x.fakeRunner.calls, 1);
+    expect(x.fakeRunner.folder, x.f.folderId);
+    expect(x.fakeRunner.limit, x.updates.limit);
+    final stored = jsonDecode(
+        (await settings.readString(YandexUpdateSchedule.settingsKey))!) as Map;
+    expect(stored['next'],
+        now.add(const Duration(hours: 6)).millisecondsSinceEpoch);
+  });
+
+  test('Android job shares manual admission and only cancels its own work',
+      () async {
+    await x.ready();
+    final installed = <YandexScheduleOptions>[];
+    final schedule = YandexUpdateSchedule(
+      settings: x.f.repositories.settings,
+      updates: () => x.updates,
+      installAndroidJob: (value) async => installed.add(value),
+    );
+    addTearDown(schedule.close);
+    await schedule.initialize();
+    expect(await schedule.runAndroidJob(), isFalse);
+    await schedule
+        .configure((enabled: true, hours: 12, unmetered: true, charging: true));
+    expect(installed.last.charging, isTrue);
+
+    final manualFinish = Completer<YandexDownloadRunResult>();
+    x.fakeRunner.onRun = (_, __) => manualFinish.future;
+    final manual = x.updates.start();
+    await until(() => x.fakeRunner.calls == 1);
+    try {
+      expect(await schedule.runAndroidJob(), isFalse);
+      schedule.cancel();
+      expect(x.fakeRunner.cancellations, 0);
+    } finally {
+      manualFinish.complete(const YandexDownloadRunResult(
+          YandexDownloadRunOutcome.completed, 0, 0));
+      await manual;
+    }
+    final autoFinish = Completer<YandexDownloadRunResult>();
+    x.fakeRunner.onRun = (_, __) => autoFinish.future;
+    final auto = schedule.runAndroidJob();
+    await until(() => x.fakeRunner.calls == 2);
+    try {
+      expect(await x.updates.start(), isFalse);
+      schedule.cancel();
+      expect(x.fakeRunner.cancellations, 1);
+    } finally {
+      autoFinish.complete(const YandexDownloadRunResult(
+          YandexDownloadRunOutcome.cancelled, 0, 0));
+      expect(await auto, isTrue);
+    }
+  });
 
   Future<Track> linkedCopy(String name,
       {String variant = '009', String id = '001'}) async {

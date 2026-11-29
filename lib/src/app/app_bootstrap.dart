@@ -19,6 +19,7 @@ import '../library/metadata_reader_service.dart';
 import '../library_sync/source_fingerprint_probe.dart';
 import '../player/player_service.dart';
 import '../queue/playback_queue_service.dart';
+import '../queue/playback_session.dart';
 import '../recommendation/recommendation_service.dart';
 import '../smtc/smtc_service.dart';
 import 'app_dependencies.dart';
@@ -57,6 +58,7 @@ abstract interface class AppPlatformAdapters {
 
 Future<AppDependencies> bootstrapApplication(
     {required AppPlatformAdapters adapters,
+    bool scheduleEnabled = false,
     DiagnosticsService diagnostics = const NoopDiagnosticsService()}) async {
   final owned = <AppCleanupAction>[];
   try {
@@ -108,6 +110,18 @@ Future<AppDependencies> bootstrapApplication(
       }
     }
     await media.initialize();
+    final session = runtime.player is PausedPlayerRestoration
+        ? PlaybackSession(
+            settings: repositories.settings,
+            tracks: repositories.tracks as PlaybackSessionTrackRepository,
+            player: runtime.player,
+            queue: queue,
+            diagnostics: diagnostics)
+        : null;
+    if (session != null) {
+      owned.add(AppCleanupAction(AppResource.playbackSession, session.close));
+      await session.restoreAndListen();
+    }
     final audioRevision = switch (Abi.current()) {
       Abi.windowsX64 => readDesktopAudioRevision,
       Abi.androidArm64 => readAndroidAudioRevision,
@@ -134,6 +148,9 @@ Future<AppDependencies> bootstrapApplication(
         customArtwork: local.customArtwork,
         playerService: runtime.player,
         playbackQueue: queue,
+        playbackSession: session,
+        scheduleEnabled: scheduleEnabled,
+        isAndroid: Platform.isAndroid,
         smtcService: media,
         libraryController: library,
         sourceFingerprintProbeFactory: local.sourceFingerprintProbeFactory,

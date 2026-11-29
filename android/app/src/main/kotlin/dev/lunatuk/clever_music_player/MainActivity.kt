@@ -14,23 +14,30 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        if (!flutterEngine.plugins.has(AudioDocumentsPlugin::class.java)) {
-            flutterEngine.plugins.add(AudioDocumentsPlugin())
+        registerLibraryPlugins(flutterEngine)
+        if (!flutterEngine.plugins.has(YandexSchedulePlugin::class.java)) {
+            flutterEngine.plugins.add(YandexSchedulePlugin())
         }
-        if (!flutterEngine.plugins.has(AudioFingerprintPlugin::class.java)) {
-            flutterEngine.plugins.add(AudioFingerprintPlugin())
-        }
-        if (!flutterEngine.plugins.has(DownloadPublicationPlugin::class.java)) {
-            flutterEngine.plugins.add(DownloadPublicationPlugin())
-        }
-        if (!flutterEngine.plugins.has(PublishedAudioVerifierPlugin::class.java)) {
-            flutterEngine.plugins.add(PublishedAudioVerifierPlugin())
-        }
-        if (!flutterEngine.plugins.has(AudioPublicationPlugin::class.java)) {
-            flutterEngine.plugins.add(AudioPublicationPlugin())
-        }
-        if (!flutterEngine.plugins.has(AndroidMediaPlugin::class.java)) {
-            flutterEngine.plugins.add(AndroidMediaPlugin())
-        }
+    }
+}
+
+internal fun registerLibraryPlugins(flutterEngine: FlutterEngine) {
+    if (!flutterEngine.plugins.has(AudioDocumentsPlugin::class.java)) {
+        flutterEngine.plugins.add(AudioDocumentsPlugin())
+    }
+    if (!flutterEngine.plugins.has(AudioFingerprintPlugin::class.java)) {
+        flutterEngine.plugins.add(AudioFingerprintPlugin())
+    }
+    if (!flutterEngine.plugins.has(DownloadPublicationPlugin::class.java)) {
+        flutterEngine.plugins.add(DownloadPublicationPlugin())
+    }
+    if (!flutterEngine.plugins.has(PublishedAudioVerifierPlugin::class.java)) {
+        flutterEngine.plugins.add(PublishedAudioVerifierPlugin())
+    }
+    if (!flutterEngine.plugins.has(AudioPublicationPlugin::class.java)) {
+        flutterEngine.plugins.add(AudioPublicationPlugin())
+    }
+    if (!flutterEngine.plugins.has(AndroidMediaPlugin::class.java)) {
+        flutterEngine.plugins.add(AndroidMediaPlugin())
     }
 }

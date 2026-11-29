@@ -194,6 +194,7 @@ final class DriftTrackRepository
     implements
         TrackRepository,
         TrackDetailsRepository,
+        PlaybackSessionTrackRepository,
         TrackScanRepository,
         TrackContentHashRepository,
         TrackImportRepository,
@@ -460,6 +461,21 @@ final class DriftTrackRepository
         .getSingleOrNull();
 
     return row == null ? null : trackFromRow(row);
+  }
+
+  @override
+  Future<List<Track>> listAvailableTracksById(Set<int> ids) async {
+    final result = <Track>[];
+    final ordered = ids.toList(growable: false);
+    const batchSize = 512;
+    for (var offset = 0; offset < ordered.length; offset += batchSize) {
+      final query = _selectTracks(
+        includeMissing: false,
+        includeDisabledFolders: false,
+      )..where(_database.tracks.id.isIn(ordered.skip(offset).take(batchSize)));
+      result.addAll(_tracksFromJoinedRows(await query.get()));
+    }
+    return result;
   }
 
   @override

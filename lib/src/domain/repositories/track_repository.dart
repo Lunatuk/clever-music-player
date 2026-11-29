@@ -59,6 +59,10 @@ abstract interface class TrackDetailsRepository {
   Stream<Track?> watchTrackById(int trackId);
 }
 
+abstract interface class PlaybackSessionTrackRepository {
+  Future<List<Track>> listAvailableTracksById(Set<int> ids);
+}
+
 abstract interface class TrackScanRepository {
   Future<void> markTracksSeen({
     required Iterable<int> trackIds,

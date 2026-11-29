@@ -1020,22 +1020,35 @@ void main() {
 
   test('Windows synthetic progress starts only after polling stalls', () async {
     final engine = _FakeAudioEngine();
+    final start = DateTime(2026);
+    var clock = start;
     final service = _service(
       audioEngine: engine,
       isWindows: true,
       windowsProgressRecoveryInterval: const Duration(milliseconds: 5),
       windowsSyntheticProgressGrace: const Duration(milliseconds: 20),
+      windowsProgressClock: () => clock,
     );
 
-    await service.playTrack(_track(filePath: r'C:\music\song.flac'));
-    await Future<void>.delayed(const Duration(milliseconds: 12));
-    expect(service.state.position, Duration.zero);
+    try {
+      await service.playTrack(_track(filePath: r'C:\music\song.flac'));
+      final initialPolls = engine.positionPolls;
+      clock = start.add(const Duration(milliseconds: 12));
+      final polling = Stopwatch()..start();
+      while (engine.positionPolls == initialPolls) {
+        expect(polling.elapsed, lessThan(const Duration(seconds: 10)));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(service.state.position, Duration.zero);
 
-    await Future<void>.delayed(const Duration(milliseconds: 35));
-    expect(service.state.position, greaterThan(Duration.zero));
-    expect(service.state.position, lessThan(const Duration(minutes: 3)));
-
-    await service.dispose();
+      final advanced = service.stateStream
+          .firstWhere((state) => state.position > Duration.zero)
+          .timeout(const Duration(seconds: 10));
+      clock = start.add(const Duration(milliseconds: 25));
+      expect((await advanced).position, const Duration(milliseconds: 25));
+    } finally {
+      await service.dispose();
+    }
   });
 
   test('non-Windows playback does not use progress recovery polling', () async {
@@ -1295,6 +1308,7 @@ JustAudioPlayerService _service({
   PlaybackCache? playbackCache,
   Duration windowsProgressRecoveryInterval = const Duration(milliseconds: 250),
   Duration windowsSyntheticProgressGrace = const Duration(seconds: 2),
+  DateTime Function()? windowsProgressClock,
   _FakePlaybackEventRepository? playbackEvents,
   _FakeTrackUserStateRepository? trackUserState,
   SettingsRepository? settings,
@@ -1311,6 +1325,7 @@ JustAudioPlayerService _service({
     fileExists: fileExists ?? (_) => true,
     windowsProgressRecoveryInterval: windowsProgressRecoveryInterval,
     windowsSyntheticProgressGrace: windowsSyntheticProgressGrace,
+    windowsProgressClock: windowsProgressClock,
   );
 }
 

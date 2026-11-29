@@ -1,18 +1,9 @@
-import 'dart:ffi';
-import 'dart:io';
-
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-
-import '../android/android_download_workspace.dart';
-import '../android/android_yandex_destination_guard.dart';
-import '../android/android_yandex_download_pipeline.dart';
+import '../android/android_yandex_schedule.dart';
 import '../data/drift/app_database.dart';
 import '../diagnostics/diagnostics_service.dart';
 import '../domain/repositories/repositories.dart';
 import '../library/custom_artwork_service.dart';
 import '../library/audio_comparison.dart';
-import '../library/artwork_cache_service.dart';
 import '../library/directory_picker_service.dart';
 import '../library/library_scanner_service.dart';
 import '../library/library_track_variants.dart';
@@ -22,18 +13,16 @@ import '../library_sync/downloaded_asset_checker.dart';
 import '../library_sync/source_fingerprint_probe.dart';
 import '../library_sync/yandex_connection_controller.dart';
 import '../library_sync/yandex_credential_store.dart';
-import '../library_sync/yandex_download_runner.dart';
-import '../library_sync/yandex_library_client.dart';
-import '../library_sync/yandex_http_transport.dart';
 import '../library_sync/yandex_library_update_controller.dart';
-import '../library_sync/yandex_local_copy_matcher.dart';
-import '../library_sync/desktop_yandex_download_pipeline.dart';
+import '../library_sync/yandex_update_schedule.dart';
 import '../player/player_service.dart';
 import '../queue/playback_queue_service.dart';
+import '../queue/playback_session.dart';
 import '../recommendation/recommendation_service.dart';
 import '../smtc/smtc_service.dart';
 
 import 'resource_cleanup.dart';
+import 'yandex_update_factory.dart';
 
 final class AppDependencies {
   AppDependencies({
@@ -49,6 +38,9 @@ final class AppDependencies {
     this.diagnostics = const NoopDiagnosticsService(),
     this.libraryVariants,
     this.audioComparison,
+    this.playbackSession,
+    this.scheduleEnabled = false,
+    this.isAndroid = false,
     LibraryController? libraryController,
     SourceFingerprintProbe Function()? sourceFingerprintProbeFactory,
     YandexConnectionController Function()? yandexConnectionFactory,
@@ -86,6 +78,16 @@ final class AppDependencies {
   final CustomArtworkService customArtwork;
   final PlayerService playerService;
   final PlaybackQueueService playbackQueue;
+  final PlaybackSession? playbackSession;
+  final bool scheduleEnabled;
+  final bool isAndroid;
+  late final YandexUpdateSchedule? yandexSchedule = scheduleEnabled
+      ? YandexUpdateSchedule(
+          settings: repositories.settings,
+          updates: () => yandexUpdate,
+          installAndroidJob: isAndroid ? installAndroidYandexJob : null,
+        )
+      : null;
   final SmtcService smtcService;
   final SourceFingerprintProbe Function() _sourceFingerprintProbeFactory;
   DownloadedAssetChecker? _assetChecker;
@@ -96,64 +98,11 @@ final class AppDependencies {
   YandexLibraryUpdateController get yandexUpdate {
     if (_closing != null) throw StateError('Приложение закрывается.');
     return _yandexUpdate ??= _yandexUpdateFactory?.call() ??
-        YandexLibraryUpdateController(
+        createYandexUpdate(
+            repositories: repositories,
             connection: yandexConnection,
-            library: repositories.libraryFolders,
-            plans: repositories.librarySync,
-            settings: repositories.settings,
-            supported:
-                {Abi.windowsX64, Abi.androidArm64}.contains(Abi.current()),
-            validateDestination: Abi.current() == Abi.androidArm64
-                ? AndroidYandexDestinationGuard(settings: repositories.settings)
-                    .call
-                : null,
-            diagnostics: diagnostics,
-            localMatcherFactory: () => YandexLocalCopyMatcher.forPlatform(
-                repositories.librarySync as LocalDownloadCandidateRepository),
-            checkerFactory: () => DownloadedAssetChecker(
-                repository: repositories.downloadedAssets,
-                probe: _sourceFingerprintProbeFactory()),
-            runnerFactory: () => YandexDownloadRunner(
-                sessions: repositories.yandexSessions,
-                credentials: const SecureYandexCredentialStore(),
-                jobs: repositories.downloadJobs,
-                readerFactory: (token) => YandexLibraryClient(
-                    token: token,
-                    diagnostics: diagnostics,
-                    transport: YandexHttpTransport(diagnostics: diagnostics)),
-                pipelineFactory: (reader, control) async {
-                  control.throwIfCancelled();
-                  if (Platform.isAndroid) {
-                    final parent = await androidDownloadWorkspaceParent();
-                    control.throwIfCancelled();
-                    return AndroidYandexDownloadPipeline.open(
-                        reader: reader,
-                        temporaryParent: parent,
-                        jobs: repositories.downloadJobs,
-                        accounts: repositories.remoteLibrary,
-                        imports: repositories.downloadImports,
-                        retention: repositories.publicationRetention,
-                        artworkCache: AppSupportArtworkCacheService(),
-                        control: control,
-                        diagnostics: diagnostics);
-                  }
-                  final support = await getApplicationSupportDirectory();
-                  control.throwIfCancelled();
-                  final parent = Directory(
-                      p.join(support.path, 'CleverMusicPlayer', 'downloads'));
-                  await parent.create(recursive: true);
-                  control.throwIfCancelled();
-                  return DesktopYandexDownloadPipeline.open(
-                      reader: reader,
-                      temporaryParent: parent,
-                      jobs: repositories.downloadJobs,
-                      accounts: repositories.remoteLibrary,
-                      imports: repositories.downloadImports,
-                      retention: repositories.publicationRetention,
-                      artworkCache: AppSupportArtworkCacheService(),
-                      control: control,
-                      diagnostics: diagnostics);
-                }));
+            sourceFingerprintProbeFactory: _sourceFingerprintProbeFactory,
+            diagnostics: diagnostics);
   }
 
   YandexConnectionController get yandexConnection {
@@ -179,6 +128,10 @@ final class AppDependencies {
   Future<void> dispose() => _closing ??= _dispose();
 
   Future<void> _dispose() async {
+    final scheduleClosing = yandexSchedule?.close();
+    scheduleClosing?.ignore();
+    final sessionClosing = playbackSession?.close();
+    sessionClosing?.ignore();
     final updateClosing = _yandexUpdate?.close();
     updateClosing?.ignore();
     final yandexClosing = _yandexConnection?.close();
@@ -201,6 +154,10 @@ final class AppDependencies {
       AppCleanupAction(AppResource.queue, () => queueClosing),
       AppCleanupAction(AppResource.player, () => playerClosing),
       AppCleanupAction(AppResource.library, () => libraryClosing),
+      if (sessionClosing != null)
+        AppCleanupAction(AppResource.playbackSession, () => sessionClosing),
+      if (scheduleClosing != null)
+        AppCleanupAction(AppResource.updateSchedule, () => scheduleClosing),
       if (assetClosing != null)
         AppCleanupAction(AppResource.assetVerification, () => assetClosing),
       if (yandexClosing != null)

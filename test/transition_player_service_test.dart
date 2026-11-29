@@ -3,12 +3,15 @@ import 'dart:io';
 
 import 'package:clever_music_player/src/data/drift/app_database.dart';
 import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
+import 'package:clever_music_player/src/diagnostics/diagnostics_service.dart';
 import 'package:clever_music_player/src/domain/models/models.dart';
+import 'package:clever_music_player/src/domain/repositories/track_repository.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
 import 'package:clever_music_player/src/player/player_state.dart';
 import 'package:clever_music_player/src/player/transition_player_service.dart';
 import 'package:clever_music_player/src/player/windows_playback_cache.dart';
 import 'package:clever_music_player/src/queue/playback_queue_service.dart';
+import 'package:clever_music_player/src/queue/playback_session.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:drift/native.dart';
@@ -24,6 +27,81 @@ void main() {
   });
   tearDown(() async {
     await f.dispose();
+  });
+
+  test('saved session opens a fresh decoder paused and keeps the queue order',
+      () async {
+    PlaybackSession session(_Fixture fixture) => PlaybackSession(
+        settings: fixture.repositories.settings,
+        tracks: fixture.repositories.tracks as PlaybackSessionTrackRepository,
+        player: fixture.player,
+        queue: fixture.queue,
+        diagnostics: const NoopDiagnosticsService());
+    final old = session(f);
+    await old.restoreAndListen();
+    addTearDown(old.close);
+    await f.library();
+    await f.queue.addToQueue(f.c);
+    await f.player.seek(const Duration(seconds: 21));
+    f.queue.setRepeatMode(PlaybackRepeatMode.playlist);
+    f.queue.setWaveMode(WaveMode.discovery);
+    await old.close();
+    final reopened = _Fixture(f.database, f.repositories, f.tracks);
+    final restore = session(reopened);
+    try {
+      await restore.restoreAndListen();
+      expect(reopened.player.state.status, PlayerPlaybackStatus.paused);
+      expect(reopened.player.position, const Duration(seconds: 21));
+      expect(reopened.player.currentTrack?.id, f.a.id);
+      expect(
+          reopened.queue.state.manualQueue.map((track) => track.id), [f.c.id]);
+      expect(
+          reopened.queue.state.playbackContext.tracks.map((track) => track.id),
+          [f.a.id, f.b.id, f.c.id]);
+      expect(reopened.queue.state.repeatMode, PlaybackRepeatMode.playlist);
+      expect(reopened.queue.state.selectedWaveMode, WaveMode.discovery);
+      expect(reopened.first.playCalls + reopened.second.playCalls, 0);
+      expect(await f.starts(f.a), 1);
+      await reopened.player.play();
+      expect(reopened.player.isPlaying, isTrue);
+      await reopened.queue.next();
+      expect(reopened.player.currentTrack?.id, f.c.id);
+    } finally {
+      await restore.close();
+      await reopened.queue.dispose();
+      await reopened.player.dispose();
+    }
+  });
+
+  test('session omits unavailable tracks and survives corrupt saved data',
+      () async {
+    await f.repositories.tracks.deleteTrack(f.b.id!);
+    final settings = f.repositories.settings;
+    final session = PlaybackSession(
+      settings: settings,
+      tracks: f.repositories.tracks as PlaybackSessionTrackRepository,
+      player: f.player,
+      queue: f.queue,
+      diagnostics: const NoopDiagnosticsService(),
+    );
+    await settings.writeString(PlaybackSession.settingsKey, '{broken');
+    final damaged = PlaybackSession(
+      settings: settings,
+      tracks: f.repositories.tracks as PlaybackSessionTrackRepository,
+      player: f.player,
+      queue: f.queue,
+      diagnostics: const NoopDiagnosticsService(),
+    );
+    await damaged.restoreAndListen();
+    expect(f.player.currentTrack, isNull);
+    await damaged.close();
+    await settings.writeString(PlaybackSession.settingsKey,
+        '{"version":1,"current":${f.b.id},"queue":[${f.b.id},${f.c.id},null]}');
+    addTearDown(session.close);
+    await session.restoreAndListen();
+    expect(f.player.currentTrack, isNull);
+    expect(f.queue.state.manualQueue.map((track) => track.id), [f.c.id]);
+    expect(f.first.playCalls + f.second.playCalls, 0);
   });
 
   test(

@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../library_sync/yandex_connection_controller.dart';
 import '../library_sync/yandex_library_protocol.dart';
 import '../library_sync/yandex_library_update_controller.dart';
+import '../library_sync/yandex_update_schedule.dart';
 import 'yandex_library_update_settings.dart';
 
 class YandexSettings extends StatefulWidget {
@@ -13,11 +14,13 @@ class YandexSettings extends StatefulWidget {
       {super.key,
       required this.controller,
       this.updates,
+      this.schedule,
       this.openHelp,
       this.updateDestination,
       this.updateActionsBlocked = false});
   final YandexConnectionController controller;
   final YandexLibraryUpdateController? updates;
+  final YandexUpdateSchedule? schedule;
   final Future<void> Function()? openHelp;
   final Widget? updateDestination;
   final bool updateActionsBlocked;
@@ -189,6 +192,7 @@ class _YandexSettingsState extends State<YandexSettings> {
           ],
           if (widget.updates != null)
             YandexLibraryUpdateSettings(
+                schedule: widget.schedule,
                 controller: widget.updates!,
                 destination: widget.updateDestination,
                 actionsBlocked: widget.updateActionsBlocked),

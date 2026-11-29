@@ -5,14 +5,17 @@ import 'package:flutter/material.dart';
 import '../domain/models/download_job.dart';
 import '../library_sync/yandex_download_runner.dart';
 import '../library_sync/yandex_library_update_controller.dart';
+import '../library_sync/yandex_update_schedule.dart';
 
 class YandexLibraryUpdateSettings extends StatefulWidget {
   const YandexLibraryUpdateSettings(
       {super.key,
       required this.controller,
+      this.schedule,
       this.destination,
       this.actionsBlocked = false});
   final YandexLibraryUpdateController controller;
+  final YandexUpdateSchedule? schedule;
   final Widget? destination;
   final bool actionsBlocked;
   @override
@@ -201,8 +204,86 @@ class _YandexLibraryUpdateSettingsState
               if (!c.isBusy && c.needsAction > 0)
                 Text(
                     'Требуют отдельного повтора: ${c.needsAction}. Для неудачных и отменённых заданий включи повтор выше.'),
+              if (widget.schedule case final schedule?) ...[
+                const SizedBox(height: 12),
+                const Divider(),
+                _ScheduleSettings(schedule: schedule, blocked: busy),
+              ],
             ]));
       });
+}
+
+class _ScheduleSettings extends StatelessWidget {
+  const _ScheduleSettings({required this.schedule, required this.blocked});
+  final YandexUpdateSchedule schedule;
+  final bool blocked;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: schedule,
+        builder: (context, _) {
+          final options = schedule.options;
+          final disabled = blocked || schedule.busy || !schedule.initialized;
+          void save(
+              {bool? enabled, int? hours, bool? unmetered, bool? charging}) {
+            unawaited(schedule.configure((
+              enabled: enabled ?? options.enabled,
+              hours: hours ?? options.hours,
+              unmetered: unmetered ?? options.unmetered,
+              charging: charging ?? options.charging,
+            )));
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SwitchListTile(
+                key: const ValueKey('yandex-schedule-enabled'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Автообновление'),
+                subtitle: Text(schedule.android
+                    ? 'Android запускает обновление в фоне, когда выполнены условия.'
+                    : 'Плеер обновляет библиотеку по расписанию, пока открыт. Пропущенный запуск выполняется при открытии.'),
+                value: options.enabled,
+                onChanged: disabled ? null : (value) => save(enabled: value),
+              ),
+              if (options.enabled) ...[
+                _Option<int>(
+                  key: const ValueKey('yandex-schedule-hours'),
+                  value: options.hours,
+                  label: 'Интервал обновления',
+                  items: [
+                    for (final hours in yandexScheduleIntervals)
+                      DropdownMenuItem(
+                          value: hours, child: Text('Каждые $hours ч')),
+                  ],
+                  onChanged: disabled ? null : (value) => save(hours: value),
+                ),
+                if (schedule.android) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Только сеть без тарификации'),
+                    subtitle: const Text('Например, домашний Wi-Fi'),
+                    value: options.unmetered,
+                    onChanged:
+                        disabled ? null : (value) => save(unmetered: value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Только при зарядке'),
+                    value: options.charging,
+                    onChanged:
+                        disabled ? null : (value) => save(charging: value),
+                  ),
+                ],
+              ],
+              if (schedule.failed)
+                const Text(
+                    'Не удалось применить расписание. Повтори изменение.'),
+            ],
+          );
+        },
+      );
 }
 
 class _Option<T> extends StatelessWidget {

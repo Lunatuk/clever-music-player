@@ -213,6 +213,24 @@ final class PlaybackQueueService {
 
   Stream<QueueState> get stateStream => _stateController.stream;
 
+  /// Only used during startup, before controls can change the queue.
+  Future<void> restoreSession(QueueState saved, Duration position) async {
+    if (_isDisposed || _playerService.currentTrack != null) return;
+    final track = saved.currentTrack;
+    if (_playerService case final PausedPlayerRestoration player
+        when track != null) {
+      await player.restorePaused(track, position);
+      if (_isDisposed) return;
+      if (_playerService.state.hasError) await _playerService.stop();
+    }
+    final active = _playerService.currentTrack;
+    if (active != null && saved.activeSource == PlaybackSource.wave) {
+      _waveHistory.append(active);
+    }
+    _emit(saved.copyWith(currentTrack: active, currentTrackUserState: null));
+    unawaited(_loadCurrentTrackUserState(active));
+  }
+
   void clearLearningStateSnapshot() {
     if (_isDisposed) return;
     _invalidateNextPreparation();
