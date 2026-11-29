@@ -39,6 +39,7 @@ class Mp4Metadata extends ParserTag {
 
   /// Genre text value.
   String? genre;
+  final Map<String, String> replayGain = {};
 
   /// Audio sample rate in Hz.
   int? sampleRate;

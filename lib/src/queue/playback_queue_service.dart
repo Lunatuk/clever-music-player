@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import '../core/async_lifecycle.dart';
 import '../diagnostics/diagnostics_service.dart';
 import '../domain/models/audio_document_identity.dart';
+import '../domain/models/genre_filter.dart';
 import '../domain/models/models.dart';
 import '../domain/repositories/repositories.dart';
+import '../library/genre_preferences.dart';
 import '../player/player_service.dart';
 import '../player/playback_transitions.dart';
 import '../player/player_state.dart';
@@ -134,6 +136,7 @@ final class PlaybackQueueService {
     required PlaybackEventRepository playbackEvents,
     required RecommendationService recommendationService,
     this.diagnostics = const NoopDiagnosticsService(),
+    SettingsRepository? settings,
     DateTime Function()? clock,
     double Function()? randomDouble,
   })  : _playerService = playerService,
@@ -142,7 +145,9 @@ final class PlaybackQueueService {
         _playbackEvents = playbackEvents,
         _recommendationService = recommendationService,
         _clock = clock ?? DateTime.now,
-        _randomDouble = randomDouble ?? Random().nextDouble {
+        _randomDouble = randomDouble ?? Random().nextDouble,
+        genres = GenrePreferences(settings) {
+    genres.addListener(_onGenrePreferences);
     _playerSubscription = _playerService.stateStream.listen(_handlePlayerState);
     final transitions = _transitions;
     if (transitions != null) {
@@ -167,6 +172,8 @@ final class PlaybackQueueService {
   final RecommendationService _recommendationService;
   final DateTime Function() _clock;
   final double Function() _randomDouble;
+  final GenrePreferences genres;
+  GenreFilter _waveGenres = const GenreFilter();
   final StreamController<QueueState> _stateController =
       StreamController<QueueState>.broadcast();
 
@@ -212,6 +219,16 @@ final class PlaybackQueueService {
   QueueState get state => _state;
 
   Stream<QueueState> get stateStream => _stateController.stream;
+
+  Future<List<Track>> genreCandidates() => _listAvailableTracks();
+
+  void _onGenrePreferences() {
+    final next = genres[GenreScope.wave];
+    if (identical(next, _waveGenres)) return;
+    _waveGenres = next;
+    _invalidateNextPreparation();
+    unawaited(_transitions?.prepareNextTrack(null));
+  }
 
   /// Only used during startup, before controls can change the queue.
   Future<void> restoreSession(QueueState saved, Duration position) async {
@@ -657,6 +674,7 @@ final class PlaybackQueueService {
     _nextPlanRevision++;
     _waveHistory.clear();
     _currentTrackStateGeneration++;
+    genres.removeListener(_onGenrePreferences);
     return _closing = finishCleanup([
       () async {
         await _transitionSubscription?.cancel();
@@ -666,6 +684,7 @@ final class PlaybackQueueService {
       },
       _playerSubscription.cancel,
       _operations.drain,
+      genres.close,
       _stateController.close,
     ]);
   }
@@ -864,16 +883,33 @@ final class PlaybackQueueService {
   }
 
   Future<_WaveSelection> _selectWaveTrack() async {
-    final availableTracks = (await _listAvailableTracks())
+    final tracks = await _listAvailableTracks();
+    while (!_isDisposed) {
+      final filter = _waveGenres;
+      try {
+        final selection = await _selectWaveFrom(tracks, filter);
+        if (identical(filter, _waveGenres)) return selection;
+      } on _NoWaveSelection {
+        if (identical(filter, _waveGenres)) rethrow;
+      }
+    }
+    throw const _ObsoleteAutomaticAdvance();
+  }
+
+  Future<_WaveSelection> _selectWaveFrom(
+      List<Track> tracks, GenreFilter filter) async {
+    final availableTracks = tracks
         .where(
           (track) =>
+              filter.matches(track) &&
               !(_automaticRecovery?.failed.contains(_trackKey(track)) ?? false),
         )
         .toList();
     if (_isDisposed) throw const _ObsoleteAutomaticAdvance();
     if (availableTracks.isEmpty) {
-      throw const _NoWaveSelection(
-          'В библиотеке нет треков, доступных для воспроизведения.');
+      throw _NoWaveSelection(filter.active
+          ? 'Нет треков, подходящих под жанровый фильтр «Волны».'
+          : 'В библиотеке нет треков, доступных для воспроизведения.');
     }
     final states = await _trackUserState.findByTrackIds(
         availableTracks.map((track) => track.id).whereType<int>());
@@ -886,6 +922,7 @@ final class PlaybackQueueService {
             userStates: states,
             recentEvents: recentEvents,
             waveMode: _state.selectedWaveMode,
+            genrePreference: filter,
             limit: 20,
             generatedAt: _clock()));
     if (recommendations.isEmpty) {
@@ -951,7 +988,9 @@ final class PlaybackQueueService {
       if (_isDisposed || revision != _waveHistory.revision) {
         throw const _ObsoleteAutomaticAdvance();
       }
-      if (track != null) return _WaveHistoryTarget(index, track);
+      if (track != null && (direction < 0 || _waveGenres.matches(track))) {
+        return _WaveHistoryTarget(index, track);
+      }
     }
     return null;
   }
@@ -1379,11 +1418,10 @@ final class PlaybackQueueService {
 
   Future<List<Track>> _listAvailableTracks() async {
     const pageSize = 500;
-    const maxTracks = 10000;
     final available = <Track>[];
     var offset = 0;
 
-    while (!_isDisposed && available.length < maxTracks) {
+    while (!_isDisposed) {
       final page = await _tracks.listTracks(limit: pageSize, offset: offset);
       if (_isDisposed) break;
       if (page.isEmpty) {

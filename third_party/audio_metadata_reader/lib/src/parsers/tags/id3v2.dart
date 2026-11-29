@@ -122,77 +122,37 @@ String getTextFromFrame(Uint8List information) {
   return "";
 }
 
-/// Custom metadata frame
-/// Can be used my MusicBrainz for instance
-class TXXXFrame {
-  late final int encoding;
-  late final String description;
-  late final String information;
-
-  TXXXFrame(Uint8List information) {
-    int offset = 0;
-    encoding = information[offset++];
-
-    final descriptionData = <int>[];
-    bool isUTF16 = encoding == 1 || encoding == 2;
-
-    if (isUTF16) {
-      while (!(information[offset] == 0 && information[offset + 1] == 0)) {
-        descriptionData.add(information[offset]);
-        descriptionData.add(information[offset + 1]);
-        offset += 2;
-      }
-
-      // we pass the final zeros
-      while (information[offset] == 0) {
-        offset++;
-      }
-    } else {
-      while (information[offset] != 0) {
-        descriptionData.add(information[offset++]);
-      }
-    }
-
-    int lastCharPosition = information.length - 1;
-
-    // can be 00 for utf16 or 0 for other
-    bool hasTerminalEmptyCharacter = information[lastCharPosition] == 0 &&
-        information[lastCharPosition - 1] == 0;
-
-    // we need to remove the empty character at the end
-    // it's a single or double zero
-    final length = information.length -
-        offset -
-        (hasTerminalEmptyCharacter
-            ? isUTF16
-                ? 2
-                : 1
-            : 0);
-    final rest = information.buffer.asUint8List(offset, length);
-
-    switch (encoding) {
+/// ID3v2.4 text frames can contain multiple null-separated values.
+List<String> _readTextValues(Uint8List content) {
+  if (content.length < 2) return const [];
+  final String text;
+  try {
+    switch (content[0]) {
       case 0:
-        description = latin1Decoder.convert(descriptionData);
-
-        this.information = latin1Decoder.convert(rest);
-        break;
+        text = latin1Decoder.convert(content, 1);
       case 1:
-        description = utf16Decoder.decodeUtf16Le(descriptionData);
-
-        this.information = utf16Decoder.decodeUtf16Le(rest);
-        break;
       case 2:
-        description = utf16Decoder.decodeUtf16Be(descriptionData);
-
-        this.information = utf16Decoder.decodeUtf16Be(rest);
-        break;
+        if (content.length.isEven) return const [];
+        final bytes = ByteData.sublistView(content);
+        final endian = content[0] == 1 && bytes.getUint16(1) == 0xfffe
+            ? Endian.little
+            : Endian.big;
+        text = String.fromCharCodes([
+          for (var index = 1; index < content.length; index += 2)
+            bytes.getUint16(index, endian),
+        ]);
       case 3:
-        description = utf8Decoder.convert(descriptionData);
-
-        this.information = utf8Decoder.convert(rest);
-        break;
+        text = utf8Decoder.convert(content, 1);
+      default:
+        return const [];
     }
+  } on FormatException {
+    return const [];
   }
+  return text
+      .split('\u0000')
+      .map((value) => value.startsWith('\uFEFF') ? value.substring(1) : value)
+      .toList();
 }
 
 ///
@@ -207,6 +167,7 @@ class ID3v2Parser extends TagParser<Mp3Metadata> {
 
   static final _discRegex = RegExp(r"(\d+)/(\d+)");
   static final _trackRegex = RegExp(r"(\d+)/(\d+)");
+  static final _numericGenre = RegExp(r'^\(?([0-9]+)\)?$');
 
   ID3v2Parser({bool fetchImage = false}) : super(fetchImage: fetchImage);
 
@@ -289,22 +250,14 @@ class ID3v2Parser extends TagParser<Mp3Metadata> {
           metadata.copyrightMessage = getTextFromFrame(content);
         },
       "TCON" => () {
-          final content = buffer.read(size);
-          metadata.contentType = getTextFromFrame(content);
-          final regex = RegExp(r"(\d+).*");
-          final containRegex = RegExp(r";|/|\||,");
-
-          if (metadata.contentType!.contains(containRegex)) {
-            metadata.genres.addAll(metadata.contentType!
-                .split(containRegex)
-                .map((e) => e.trim())
-                .toList());
-          } else if (regex.hasMatch(metadata.contentType!)) {
-            metadata.genres.add(id3Genres[
-                    regex.allMatches(metadata.contentType!).first.group(0)!] ??
-                "");
-          } else if (metadata.contentType!.isNotEmpty) {
-            metadata.genres.add(metadata.contentType!);
+          final values = _readTextValues(buffer.read(size));
+          if (values.isEmpty) return;
+          metadata.contentType = values.first;
+          for (final part in values.expand((value) => value.split(';'))) {
+            final label = part.trim();
+            if (label.isEmpty) continue;
+            final code = _numericGenre.firstMatch(label)?.group(1);
+            metadata.genres.add(id3Genres[code] ?? label);
           }
         },
       "TCOM" => () {
@@ -475,9 +428,10 @@ class ID3v2Parser extends TagParser<Mp3Metadata> {
           metadata.isrc = getTextFromFrame(content);
         },
       "TXXX" => () {
-          final content = buffer.read(size);
-          final frame = TXXXFrame(content);
-          metadata.customMetadata[frame.description] = frame.information;
+          final values = _readTextValues(buffer.read(size));
+          if (values.length >= 2) {
+            metadata.customMetadata[values.first] = values[1];
+          }
         },
       "COMM" => () {
           final comment = _readComment(buffer.read(size));

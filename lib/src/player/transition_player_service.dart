@@ -9,11 +9,16 @@ import 'just_audio_player_service.dart';
 import 'playback_transitions.dart';
 import 'player_service.dart';
 import 'player_state.dart';
+import 'replay_gain.dart';
 
 /// Two independent decoders, exposed as one player to the UI and media controls.
 /// The standby decoder is silent and never writes listening history until play.
 final class TransitionPlayerService
-    implements PlayerService, PlaybackTransitions, PausedPlayerRestoration {
+    implements
+        PlayerService,
+        PlaybackTransitions,
+        PausedPlayerRestoration,
+        ReplayGainControls {
   TransitionPlayerService({
     required JustAudioPlayerService first,
     required JustAudioPlayerService second,
@@ -30,12 +35,14 @@ final class TransitionPlayerService
   }
 
   static const _crossfadeKey = 'player.crossfadeMilliseconds';
+  static const _replayGainKey = 'player.replayGain.v1';
   static const maxCrossfadeDuration = Duration(seconds: 10);
   final List<JustAudioPlayerService> _decks;
   final SettingsRepository? _settings;
   final _states = StreamController<PlayerState>.broadcast();
   final _requests = StreamController<Track>.broadcast();
   final _settingsChanges = StreamController<Duration>.broadcast();
+  final _replayGainChanges = StreamController<ReplayGainSettings>.broadcast();
   final List<StreamSubscription<PlayerState>> _subscriptions = [];
   JustAudioPlayerService _active;
   JustAudioPlayerService? _outgoing;
@@ -49,6 +56,8 @@ final class TransitionPlayerService
   bool _requestedTransition = false;
   bool _finishingFade = false;
   double _volume = 1;
+  ReplayGainSettings _replayGain = defaultReplayGain;
+  Future<void> _replayGainWrites = Future.value();
   Duration _crossfadeDuration = const Duration(seconds: 3);
   Duration _fadeDuration = Duration.zero;
   final Stopwatch _fadeClock;
@@ -79,6 +88,10 @@ final class TransitionPlayerService
   Stream<Duration> get crossfadeDurationStream => _settingsChanges.stream;
   @override
   Stream<Track> get automaticTransitionStream => _requests.stream;
+  @override
+  ReplayGainSettings get replayGain => _replayGain;
+  @override
+  Stream<ReplayGainSettings> get replayGainStream => _replayGainChanges.stream;
 
   Future<void> restoreSettings() => _operations.run(() async {
         await _decks.first.restoreSavedVolume();
@@ -94,8 +107,45 @@ final class TransitionPlayerService
             milliseconds <= maxCrossfadeDuration.inMilliseconds) {
           _crossfadeDuration = Duration(milliseconds: milliseconds);
         }
+        final gain = (await _settings?.readString(_replayGainKey))?.split(';');
+        if (_disposed) return;
+        if (gain?.length == 2) {
+          final mode = ReplayGainMode.values
+              .where((mode) => mode.name == gain!.first)
+              .firstOrNull;
+          final db = double.tryParse(gain!.last);
+          if (mode != null &&
+              db != null &&
+              db.isFinite &&
+              db >= -12 &&
+              db <= 12) {
+            await _applyReplayGain((mode: mode, preampDb: db));
+          }
+        }
         _publish();
       });
+
+  @override
+  Future<void> setReplayGain(ReplayGainSettings settings) {
+    final result = _replayGainWrites.then((_) => _operations.run(() async {
+          if (_disposed || settings == _replayGain) return;
+          final db = settings.preampDb;
+          if (!db.isFinite || db < -12 || db > 12) return;
+          await _settings?.writeString(
+              _replayGainKey, '${settings.mode.name};$db');
+          if (!_disposed) await _applyReplayGain(settings);
+        }));
+    _replayGainWrites =
+        result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<void> _applyReplayGain(ReplayGainSettings settings) async {
+    await Future.wait(_decks.map((deck) => deck.applyReplayGain(settings)));
+    if (_disposed) return;
+    _replayGain = settings;
+    _replayGainChanges.add(settings);
+  }
 
   @override
   Future<void> setCrossfadeDuration(Duration duration) =>
@@ -448,6 +498,7 @@ final class TransitionPlayerService
         await Future.wait(decksClosing);
       },
       _operations.drain,
+      _replayGainChanges.close,
       () async {
         await _gainUpdate;
       },

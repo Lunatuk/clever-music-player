@@ -9,6 +9,8 @@ import '../../appearance/appearance_settings_screen.dart';
 import '../../appearance/appearance_theme.dart';
 import '../../diagnostics/diagnostics_service.dart';
 import '../../domain/models/models.dart';
+import '../../domain/models/genre_filter.dart';
+import '../../library/genre_preferences.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../library/library_controller.dart';
 import '../../library/library_track_list.dart';
@@ -23,6 +25,7 @@ import '../../queue/playback_queue_service.dart';
 import '../../queue/playlist_queue_actions.dart';
 import '../../queue/queue_state.dart';
 import '../diagnostics_settings.dart';
+import '../genre_filter_button.dart';
 import '../app_version_info.dart';
 import '../yandex_settings.dart';
 import '../playback_transition_settings.dart';
@@ -74,6 +77,8 @@ final class _HomeScreenState extends State<HomeScreen> {
   List<Track>? _missingCountInput;
   int? _cachedMissingCount;
   LibraryController? _libraryController;
+  GenrePreferences? _genres;
+  GenreFilter? _visibleGenres;
   bool _confirmingFolderRemoval = false;
   Object? _lastError;
   int _selectedPageIndex = _wavePageIndex;
@@ -94,7 +99,14 @@ final class _HomeScreenState extends State<HomeScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final library = AppDependenciesScope.of(context).libraryController;
+    final dependencies = AppDependenciesScope.of(context);
+    final genres = dependencies.playbackQueue.genres;
+    if (!identical(genres, _genres)) {
+      _genres?.removeListener(_onGenresChanged);
+      _genres = genres;
+      genres.addListener(_onGenresChanged);
+    }
+    final library = dependencies.libraryController;
     if (identical(library, _libraryController)) return;
     _libraryController?.removeListener(_onLibraryChanged);
     _libraryController = library;
@@ -111,9 +123,16 @@ final class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _onGenresChanged() {
+    if (mounted && !identical(_visibleGenres, _genres?[GenreScope.library])) {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
     _libraryController?.removeListener(_onLibraryChanged);
+    _genres?.removeListener(_onGenresChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -322,6 +341,18 @@ final class _HomeScreenState extends State<HomeScreen> {
               folderCount: folders.length,
               trackLoadError: trackLoadError,
               searchController: _searchController,
+              genreButton: GenreFilterButton(
+                preferences: dependencies.playbackQueue.genres,
+                scope: GenreScope.library,
+                loadTracks: () async => buildLibraryTrackView(
+                  tracks: activeTracks,
+                  searchQuery: _searchQuery,
+                  showMissingTracks: _showMissingTracks,
+                  showExactCopies: _showExactCopies,
+                  sortOption: LibraryTrackSortOption.title,
+                  evidence: snapshot.data ?? const LibraryVariantEvidence(),
+                ).tracks,
+              ),
               searchQuery: _searchQuery,
               sortOption: _sortOption,
               showMissingTracks: _showMissingTracks,
@@ -443,7 +474,9 @@ final class _HomeScreenState extends State<HomeScreen> {
     required Map<int, TrackUserState> userStates,
     required LibraryVariantEvidence evidence,
   }) {
+    final genreFilter = _genres?[GenreScope.library] ?? const GenreFilter();
     if (identical(_visibleTracksInput, activeTracks) &&
+        identical(_visibleGenres, genreFilter) &&
         identical(_visibleTracksUserStatesInput, userStates) &&
         identical(_visibleTracksEvidenceInput, evidence) &&
         _visibleTracksSearchQueryInput == _searchQuery &&
@@ -461,7 +494,9 @@ final class _HomeScreenState extends State<HomeScreen> {
       sortOption: _sortOption,
       userStates: userStates,
       evidence: evidence,
+      genreFilter: genreFilter,
     );
+    _visibleGenres = genreFilter;
     _visibleTracksInput = activeTracks;
     _visibleTracksUserStatesInput = userStates;
     _visibleTracksEvidenceInput = evidence;
@@ -1167,6 +1202,7 @@ final class _MyMusicPage extends StatelessWidget {
     required this.folderCount,
     required this.trackLoadError,
     required this.searchController,
+    required this.genreButton,
     required this.searchQuery,
     required this.sortOption,
     required this.showMissingTracks,
@@ -1198,6 +1234,7 @@ final class _MyMusicPage extends StatelessWidget {
   final int folderCount;
   final Object? trackLoadError;
   final TextEditingController searchController;
+  final Widget genreButton;
   final String searchQuery;
   final LibraryTrackSortOption sortOption;
   final bool showMissingTracks;
@@ -1281,11 +1318,18 @@ final class _MyMusicPage extends StatelessWidget {
                   onShowExactCopiesChanged: onShowExactCopiesChanged,
                 ),
                 const SizedBox(height: 8),
-                _LibraryStats(
-                  visibleTracks: visibleTracks.length,
-                  totalIndexedTracks: totalIndexedTracks,
-                  missingTracks: missingCount,
-                  folderCount: folderCount,
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    genreButton,
+                    _LibraryStats(
+                      visibleTracks: visibleTracks.length,
+                      totalIndexedTracks: totalIndexedTracks,
+                      missingTracks: missingCount,
+                      folderCount: folderCount,
+                    ),
+                  ],
                 ),
                 if (trackLoadError != null) ...[
                   const SizedBox(height: 24),
@@ -1293,7 +1337,9 @@ final class _MyMusicPage extends StatelessWidget {
                     message: 'Не удалось загрузить треки: $trackLoadError',
                     isError: true,
                   ),
-                ] else if (visibleTracks.isEmpty && searchQuery.isEmpty) ...[
+                ] else if (visibleTracks.isEmpty &&
+                    searchQuery.isEmpty &&
+                    !queueService.genres[GenreScope.library].active) ...[
                   const SizedBox(height: 24),
                   const _InlineMessage(
                     message: 'Активные треки пока не проиндексированы.',
@@ -3635,6 +3681,12 @@ final class _WaveHomePanel extends StatelessWidget {
                   ),
                 );
               },
+            ),
+            const SizedBox(height: 8),
+            GenreFilterButton(
+              preferences: queueService.genres,
+              scope: GenreScope.wave,
+              loadTracks: queueService.genreCandidates,
             ),
             if (queueState.lastError != null) ...[
               const SizedBox(height: 12),

@@ -12,6 +12,7 @@ import '../library/directory_picker_service.dart';
 import '../library/metadata_reader_service.dart';
 import '../library_sync/source_fingerprint_probe.dart';
 import '../player/just_audio_player_service.dart';
+import '../player/local_replay_gain_reader.dart';
 import '../player/player_service.dart';
 import '../player/transition_player_service.dart';
 import '../player/windows_playback_cache.dart';
@@ -73,6 +74,7 @@ final class DefaultAppPlatformAdapters implements AppPlatformAdapters {
             handleInterruptions: platform != AppHostPlatform.android);
     try {
       final cache = WindowsPlaybackCache(diagnostics: diagnostics);
+      final replayGain = LocalReplayGainReader();
       final first = JustAudioPlayerService(
           playbackEvents: repositories.playbackEvents,
           // Android uses the device media volume. A saved gain from a previous
@@ -82,6 +84,7 @@ final class DefaultAppPlatformAdapters implements AppPlatformAdapters {
               : repositories.settings,
           diagnostics: diagnostics,
           playbackCache: cache,
+          replayGainReader: replayGain.call,
           isWindows: platform == AppHostPlatform.windows,
           audioEngine: createEngine());
       partial.add(AppCleanupAction(AppResource.audioDeck, first.dispose));
@@ -89,6 +92,7 @@ final class DefaultAppPlatformAdapters implements AppPlatformAdapters {
           playbackEvents: repositories.playbackEvents,
           diagnostics: diagnostics,
           playbackCache: cache,
+          replayGainReader: replayGain.call,
           isWindows: platform == AppHostPlatform.windows,
           audioEngine: createEngine());
       partial.add(AppCleanupAction(AppResource.audioDeck, second.dispose));

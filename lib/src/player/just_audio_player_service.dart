@@ -11,6 +11,7 @@ import '../core/async_lifecycle.dart';
 import '../domain/models/models.dart';
 import '../domain/repositories/repositories.dart';
 import 'player_service.dart';
+import 'replay_gain.dart';
 import 'player_state.dart';
 import 'windows_playback_cache.dart';
 import 'windows_playback_snapshot.dart';
@@ -232,6 +233,7 @@ final class JustAudioPlayerService implements PlayerService {
     bool? isWindows,
     PlaybackCache? playbackCache,
     WindowsPlaybackProbe? windowsPlaybackProbe,
+    Future<ReplayGainTags> Function(Track)? replayGainReader,
     @visibleForTesting
     Duration windowsDiagnosticsDelay = const Duration(seconds: 3),
     @visibleForTesting Duration windowsProgressRecoveryInterval =
@@ -245,6 +247,7 @@ final class JustAudioPlayerService implements PlayerService {
         _playbackEvents = playbackEvents,
         _settings = settings,
         _audioEngine = audioEngine ?? JustAudioEngine(),
+        _replayGainReader = replayGainReader,
         _isWindows = isWindows ?? Platform.isWindows,
         _playbackCache = playbackCache ?? WindowsPlaybackCache(),
         _windowsPlaybackProbe = windowsPlaybackProbe ??
@@ -268,6 +271,7 @@ final class JustAudioPlayerService implements PlayerService {
   final PlaybackEventRepository _playbackEvents;
   final SettingsRepository? _settings;
   final LocalAudioEngine _audioEngine;
+  final Future<ReplayGainTags> Function(Track)? _replayGainReader;
   final bool _isWindows;
   final PlaybackCache _playbackCache;
   final WindowsPlaybackProbe? _windowsPlaybackProbe;
@@ -309,6 +313,8 @@ final class JustAudioPlayerService implements PlayerService {
   Duration? _lastWindowsPolledPosition;
   String? _leasedCachePath;
   double _outputGain = 1;
+  ReplayGainSettings _replayGain = defaultReplayGain;
+  ReplayGainTags _replayTags = const ReplayGainTags();
   double _previousVolumeBeforeMute = _defaultVolume;
   final Set<String> _windowsDirectLoadFailures = <String>{};
 
@@ -368,13 +374,41 @@ final class JustAudioPlayerService implements PlayerService {
         }
       });
 
+  Future<void> applyReplayGain(ReplayGainSettings settings) =>
+      _operations.run(() async {
+        if (_isDisposed) return;
+        _replayGain = settings;
+        final track = currentTrack;
+        final generation = _sessionGeneration;
+        if (track != null) {
+          await _readReplayGain(track, generation);
+          if (_isCurrentSession(generation) &&
+              _engineGeneration == generation) {
+            await _applyOutputVolume();
+          }
+        }
+      });
+
+  Future<void> _readReplayGain(Track track, int generation) async {
+    final reader = _replayGainReader;
+    if (reader == null || _replayGain.mode == ReplayGainMode.off) return;
+    try {
+      final tags =
+          await reader(track).timeout(const Duration(milliseconds: 1200));
+      if (_isCurrentSession(generation)) _replayTags = tags;
+    } on Object {
+      // Gain analysis is independent of opening the source for playback.
+    }
+  }
+
   /// Output commands have their own queue: a slow cache/source load must not
   /// block volume controls, but an old fade must never finish after a newer
   /// foreground gain and leave that decoder silent. Read the latest intent
   /// when the command reaches the engine, including a concurrent mute/volume.
   Future<double> _applyOutputVolume() {
     final result = _outputCommands.then((_) async {
-      final output = _requestedVolume * _outputGain;
+      final normalized = _requestedVolume * _replayTags.multiplier(_replayGain);
+      final output = normalized.clamp(0.0, 1.0) * _outputGain;
       if (!_isDisposed) {
         await _audioEngine.setVolume(output);
       }
@@ -409,6 +443,8 @@ final class JustAudioPlayerService implements PlayerService {
           DiagnosticField.preparing: !startPlaying,
         });
         final generation = ++_sessionGeneration;
+        _replayTags = const ReplayGainTags();
+        final loadGain = _readReplayGain(track, generation);
         _transportRevision++;
         _pendingTransportRevision = null;
         _seekRevision++;
@@ -459,6 +495,7 @@ final class JustAudioPlayerService implements PlayerService {
             _checkSession(generation);
             final loaded = await _loadTrackAudio(track, resolved, generation,
                 preload: true);
+            await loadGain;
             _checkSession(generation);
             final duration = _effectiveDuration(loaded.duration, track);
             // A seek can arrive while loading or while an earlier seek is pending.

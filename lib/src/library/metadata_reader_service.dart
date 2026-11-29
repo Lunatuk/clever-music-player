@@ -6,6 +6,7 @@ import 'package:audio_metadata_reader/audio_metadata_reader.dart'
 import 'package:path/path.dart' as p;
 
 import '../domain/models/models.dart';
+import '../domain/models/genre_filter.dart';
 import 'filename_metadata_parser.dart';
 import 'metadata_enrichment.dart';
 import 'embedded_yandex_identity.dart';
@@ -73,6 +74,18 @@ final class AudioMetadataReaderService
 
   final EmbeddedMetadataReader? _embeddedMetadataReader;
   final FilenameMetadataParser filenameParser;
+
+  /// Scan repair reads the tags alone and skips embedded cover payloads.
+  Future<String?> readEmbeddedGenres(File file) async {
+    final path = file.absolute.path;
+    try {
+      final tags = await Isolate.run(
+          () => _readEmbeddedAudioTags(path, getArtwork: false));
+      return tags?.genre;
+    } on audio_reader.NoMetadataParserException {
+      return null;
+    }
+  }
 
   @override
   Future<ExternalTrackIdentity?> readYandexIdentity(File file) async {
@@ -246,7 +259,7 @@ Future<EmbeddedAudioMetadata?> _readEmbeddedAudioTags(String filePath,
     artist: tag.artist,
     albumArtist: tag.albumArtist,
     album: tag.album,
-    genre: tag.genres.isEmpty ? null : tag.genres.first,
+    genre: joinGenreTags(tag.genres),
     duration: tag.duration,
     trackNumber: tag.trackNumber,
     discNumber: tag.discNumber,

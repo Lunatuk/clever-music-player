@@ -14,7 +14,22 @@ import java.util.Locale
  * RFC 9639 (Vorbis comments), MP4 moov/udta/meta/ilst/©cmt/data.
  */
 internal object AudioSourceComments {
-    fun read(channel: FileChannel, offset: Long = 0, length: Long = -1): List<String>? = try {
+    data class Tags(
+        val comments: List<String>,
+        val genres: List<String>,
+        val gain: Map<String, String>,
+    )
+
+    private val gainKeys = setOf(
+        "replaygain_track_gain", "replaygain_track_peak",
+        "replaygain_album_gain", "replaygain_album_peak",
+    )
+    private val numericId3Genre = Regex("^(?:[0-9]+|\\([0-9]+\\).*)$")
+
+    fun read(channel: FileChannel, offset: Long = 0, length: Long = -1): List<String>? =
+        readTags(channel, offset, length)?.comments
+
+    fun readTags(channel: FileChannel, offset: Long = 0, length: Long = -1): Tags? = try {
         val available = channel.size()
         require(offset >= 0 && offset <= available && length >= -1)
         val size = if (length < 0) available - offset else length
@@ -26,13 +41,15 @@ internal object AudioSourceComments {
                 if (n <= 0) throw IOException("incomplete_tags")
             }
             buffer.array()
-        }.parse()
+        }.parseTags()
     } catch (_: Exception) { null }
 
     // Injectable positional reads also let JVM tests prove that large pictures
     // and audio payloads are never read. The parser owns no file/descriptors.
     internal class Parser(private val size: Long, private val input: (Long, Int) -> ByteArray) {
         private val comments = mutableListOf<String>()
+        private val genres = linkedSetOf<String>()
+        private val gain = mutableMapOf<String, String>()
         private var reads = 0
         private var bytes = 0
         private val deadline = System.nanoTime() + 2_000_000_000L
@@ -70,7 +87,9 @@ internal object AudioSourceComments {
         private fun kind(data: ByteArray, offset: Int = 0, count: Int = 4) =
             String(data, offset, count, Charsets.ISO_8859_1)
 
-        fun parse(): List<String>? = try {
+        fun parse(): List<String>? = parseTags()?.comments
+
+        fun parseTags(): Tags? = try {
             val head = read(0, minOf(size, 12).toInt())
             when {
                 head.size >= 10 && kind(head, 0, 3) == "ID3" -> { id3(0); id3v1() }
@@ -80,8 +99,25 @@ internal object AudioSourceComments {
                     head[1].toInt() and 224 == 224 && head[1].toInt() and 6 != 0 -> id3v1()
                 else -> error("unsupported_tags")
             }
-            comments.toList()
+            Tags(comments.toList(), genres.toList(), gain.toMap())
         } catch (_: Exception) { null }
+
+        private fun keepGenre(value: String, id3: Boolean = false) {
+            for (item in value.split('\u0000')) {
+                val trimmed = item.trim()
+                // Numeric ID3 categories are handled by Android's tag reader.
+                if (genres.size < 128 && trimmed.length in 1..128 &&
+                    (!id3 || !numericId3Genre.matches(trimmed))
+                ) {
+                    genres.add(trimmed)
+                }
+            }
+        }
+
+        private fun keepGain(name: String, value: String) {
+            val key = name.lowercase(Locale.ROOT)
+            if (key in gainKeys && value.length <= 64) gain.putIfAbsent(key, value)
+        }
 
         private fun id3(start: Long) {
             val header = read(start, 10)
@@ -112,7 +148,12 @@ internal object AudioSourceComments {
                 val length = if (version == 2) number(h, 3, 3) else if (version == 4) sync(h, 4) else number(h, 4)
                 position += frameHeader
                 require(length <= end - position)
-                if (key in setOf("COMM", "COM", "TXXX", "TXX")) {
+                if (key in setOf("COMM", "COM", "TXXX", "TXX", "TCON", "TCO")) {
+                    val genreFrame = key == "TCON" || key == "TCO"
+                    if (genreFrame && length !in 2..16384) {
+                        position += length
+                        continue
+                    }
                     require(length in 1..16384)
                     var payload = read(position, length.toInt(), end)
                     val format = if (version >= 3) h[9].toInt() and 255 else 0
@@ -131,7 +172,21 @@ internal object AudioSourceComments {
                     val prefix = (if (format and (if (version == 4) 64 else 32) != 0) 1 else 0) +
                         (if (version == 4 && format and 1 != 0) 4 else 0)
                     require(prefix < payload.size)
-                    comment(payload.copyOfRange(prefix, payload.size), key == "COMM" || key == "COM")
+                    val value = payload.copyOfRange(prefix, payload.size)
+                    if (genreFrame) {
+                        runCatching {
+                            val charset = when (value[0].toInt() and 255) {
+                                0 -> Charsets.ISO_8859_1
+                                1 -> Charsets.UTF_16
+                                2 -> Charsets.UTF_16BE
+                                3 -> Charsets.UTF_8
+                                else -> error("invalid_encoding")
+                            }
+                            keepGenre(text(value.copyOfRange(1, value.size), charset).removePrefix("\uFEFF"), id3 = true)
+                        }
+                    } else {
+                        comment(value, key == "COMM" || key == "COM")
+                    }
                 }
                 position += length
             }
@@ -173,7 +228,13 @@ internal object AudioSourceComments {
                 } else charset
                 return text(bytes, actual).removePrefix("\uFEFF")
             }
-            if (isComment || decode(description).lowercase(Locale.ROOT) == "comment") add(decode(body))
+            if (isComment) {
+                add(decode(body))
+                return
+            }
+            val key = decode(description).lowercase(Locale.ROOT)
+            if (key == "comment") add(decode(body))
+            if (key in gainKeys) runCatching { keepGain(key, decode(body).trimEnd('\u0000')) }
         }
         private fun id3v1() {
             val tag = if (size >= 128) read(size - 128, 128) else null
@@ -215,11 +276,17 @@ internal object AudioSourceComments {
                         val length = number(read(cursor, 4, end), little = true)
                         cursor += 4
                         require(length <= end - cursor)
-                        val prefix = kind(read(cursor, minOf(length, 12).toInt(), end), 0, minOf(length, 12).toInt())
+                        val prefix = kind(read(cursor, minOf(length, 24).toInt(), end), 0, minOf(length, 24).toInt())
                         val key = prefix.substringBefore('=', "").uppercase(Locale.ROOT)
                         if (key == "COMMENT" || key == "DESCRIPTION") {
                             require(length <= 16384)
                             add(text(read(cursor + key.length + 1, length.toInt() - key.length - 1, end), Charsets.UTF_8))
+                        } else if (length <= 4096 && (key == "GENRE" || key.lowercase(Locale.ROOT) in gainKeys)) {
+                            runCatching {
+                                val value = text(read(cursor + key.length + 1,
+                                    length.toInt() - key.length - 1, end), Charsets.UTF_8)
+                                if (key == "GENRE") keepGenre(value) else keepGain(key, value)
+                            }
                         }
                         cursor += length
                     }
@@ -231,6 +298,9 @@ internal object AudioSourceComments {
         }
         private fun boxes(start: Long, end: Long, parent: String) {
             var position = start
+            var namespace: String? = null
+            var freeName: String? = null
+            var freeValue: String? = null
             while (position < end) {
                 val h = read(position, 8, end)
                 val key = kind(h, 4)
@@ -243,22 +313,40 @@ internal object AudioSourceComments {
                 val limit = position + length
                 when {
                     parent == "root" && key == "moov" || parent == "moov" && key == "udta" ||
-                        parent == "meta" && key == "ilst" || parent == "ilst" && key == "\u00a9cmt" -> boxes(body, limit, key)
+                        parent == "meta" && key == "ilst" ||
+                        parent == "ilst" && key in setOf("\u00a9cmt", "\u00a9gen") -> boxes(body, limit, key)
+                    parent == "ilst" && key == "----" -> runCatching { boxes(body, limit, key) }
                     (parent == "moov" || parent == "udta") && key == "meta" -> {
                         require(number(read(body, 4, limit)) == 0L)
                         boxes(body + 4, limit, key)
                     }
-                    parent == "\u00a9cmt" && key == "data" -> {
+                    parent in setOf("\u00a9cmt", "\u00a9gen", "----") && key == "data" -> {
                         val data = read(body, 8, limit)
                         val type = number(data)
                         require(type == 1L || type == 2L)
                         val length = limit - body - 8
                         require(length in 0..16384)
-                        add(text(read(body + 8, length.toInt(), limit),
-                            if (type == 1L) Charsets.UTF_8 else Charsets.UTF_16BE).removePrefix("\uFEFF"))
+                        val value = text(read(body + 8, length.toInt(), limit),
+                            if (type == 1L) Charsets.UTF_8 else Charsets.UTF_16BE).removePrefix("\uFEFF")
+                        when (parent) {
+                            "\u00a9cmt" -> add(value)
+                            "\u00a9gen" -> keepGenre(value)
+                            else -> freeValue = value
+                        }
+                    }
+                    parent == "----" && key in setOf("mean", "name") -> {
+                        val length = limit - body - 4
+                        require(length in 1..128)
+                        val value = text(read(body + 4, length.toInt(), limit), Charsets.UTF_8)
+                        if (key == "mean") namespace = value else freeName = value
                     }
                 }
                 position = limit
+            }
+            if (namespace in setOf("com.apple.iTunes", "org.hydrogenaudio.replaygain")) {
+                val name = freeName
+                val value = freeValue
+                if (name != null && value != null) keepGain(name, value)
             }
         }
     }

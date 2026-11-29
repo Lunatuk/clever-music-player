@@ -74,7 +74,17 @@ final class RecommendationService {
         generatedAt: input.generatedAt,
       );
 
-      results.add(scored);
+      const preference = RecommendationScoreReason(
+        code: 'preferred_genre',
+        message: 'Предпочитаемый жанр.',
+        weight: 2,
+      );
+      results.add(input.genrePreference.favors(track)
+          ? scored.copyWith(
+              score: scored.score + preference.weight,
+              reasons: [...scored.reasons, preference],
+            )
+          : scored);
     }
 
     results.sort((left, right) => right.score.compareTo(left.score));

@@ -1,5 +1,6 @@
 import '../domain/models/models.dart';
 import '../domain/models/audio_document_identity.dart';
+import '../domain/models/genre_filter.dart';
 import 'exact_track_copies.dart';
 import 'library_track_variants.dart';
 import 'metadata_completeness.dart';
@@ -34,6 +35,7 @@ List<Track> buildVisibleLibraryTracks({
   required LibraryTrackSortOption sortOption,
   bool showExactCopies = false,
   Map<int, TrackUserState> userStates = const {},
+  GenreFilter genreFilter = const GenreFilter(),
 }) {
   return buildLibraryTrackView(
     tracks: tracks,
@@ -42,6 +44,7 @@ List<Track> buildVisibleLibraryTracks({
     sortOption: sortOption,
     showExactCopies: showExactCopies,
     userStates: userStates,
+    genreFilter: genreFilter,
   ).tracks;
 }
 
@@ -58,6 +61,7 @@ LibraryTrackView buildLibraryTrackView({
   bool showExactCopies = false,
   Map<int, TrackUserState> userStates = const {},
   LibraryVariantEvidence evidence = const LibraryVariantEvidence(),
+  GenreFilter genreFilter = const GenreFilter(),
 }) {
   final groups = groupLibraryTrackVersions(tracks, evidence,
       showExactCopies: showExactCopies, showMissingTracks: showMissingTracks);
@@ -107,8 +111,10 @@ LibraryTrackView buildLibraryTrackView({
       ? _withVariantPlaybackHistory(userStates, seen)
       : userStates;
   return (
-    tracks:
-        sortLibraryTracks(rows, sortOption: sortOption, userStates: sortStates),
+    tracks: sortLibraryTracks(
+        genreFilter.active ? rows.where(genreFilter.matches) : rows,
+        sortOption: sortOption,
+        userStates: sortStates),
     versions: byRepresentative,
   );
 }

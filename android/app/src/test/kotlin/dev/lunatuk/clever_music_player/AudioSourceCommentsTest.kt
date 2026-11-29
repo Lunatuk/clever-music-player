@@ -24,6 +24,9 @@ class AudioSourceCommentsTest {
     private fun parse(data: ByteArray) = AudioSourceComments.Parser(data.size.toLong()) { p, n ->
         data.copyOfRange(p.toInt(), p.toInt() + n)
     }.parse()
+    private fun tags(data: ByteArray) = AudioSourceComments.Parser(data.size.toLong()) { p, n ->
+        data.copyOfRange(p.toInt(), p.toInt() + n)
+    }.parseTags()!!
     private fun atom(key: String, bytes: ByteArray, wide: Boolean = false, zero: Boolean = false): ByteArray =
         word(if (zero) 0 else if (wide) 1 else bytes.size + 8L) + ascii(key) +
             (if (wide) ByteBuffer.allocate(8).putLong(bytes.size + 16L).array() else byteArrayOf()) + bytes
@@ -99,6 +102,21 @@ class AudioSourceCommentsTest {
     @Test fun flacCollectsCaseInsensitiveCommentAndDescriptionEntries() {
         assertEquals(listOf(url, "https://music.yandex.ru/track/99"), parse(flac("TITLE=$url", "comment=$url", "DESCRIPTION=https://music.yandex.ru/track/99")))
         assertEquals(emptyList<String>(), parse(flac("TITLE=$url")))
+    }
+    @Test fun readsGenresAndGainFromId3VorbisAndMp4() {
+        fun value(data: String) = atom("data", word(1) + word(0) + ascii(data))
+        val gain = "replaygain_track_gain"
+        val track = "-6.30 dB"
+        val id3 = tags(mp3(frame("TCON", byteArrayOf(3) + ascii("Rock/Pop\u0000R&B")) +
+            frame("TXXX", byteArrayOf(3) + ascii("${gain.uppercase()}\u0000$track"))))
+        val vorbis = tags(flac("GENRE=Rock/Pop", "genre=R&B", "$gain=$track"))
+        val apple = tags(mp4(atom("\u00a9gen", value("Rock/Pop") + value("R&B")),
+            atom("----", atom("mean", word(0) + ascii("com.apple.iTunes")) +
+                atom("name", word(0) + ascii(gain)) + value(track))))
+        for (result in listOf(id3, vorbis, apple)) {
+            assertEquals(listOf("Rock/Pop", "R&B"), result.genres)
+            assertEquals(mapOf(gain to track), result.gain)
+        }
     }
     @Test fun malformedVorbisLengthsAndUtf8AreUnknown() {
         val valid = flac("COMMENT=$url")

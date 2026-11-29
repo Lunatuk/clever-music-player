@@ -1,4 +1,5 @@
 import 'playback_event.dart';
+import 'genre_filter.dart';
 import 'track.dart';
 import 'track_user_state.dart';
 import 'wave_mode.dart';
@@ -11,6 +12,7 @@ final class RecommendationInput {
     required this.waveMode,
     required this.limit,
     required this.generatedAt,
+    this.genrePreference = const GenreFilter(),
   })  : tracks = List.unmodifiable(tracks),
         userStates = Map.unmodifiable(userStates),
         recentEvents = List.unmodifiable(recentEvents);
@@ -21,4 +23,5 @@ final class RecommendationInput {
   final WaveMode waveMode;
   final int limit;
   final DateTime generatedAt;
+  final GenreFilter genrePreference;
 }

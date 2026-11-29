@@ -11,7 +11,7 @@ import '../library/artwork_cache_service.dart';
 import 'audio_documents.dart';
 
 /// Bump when native reading, source comments, parsing or thumbnail rules change.
-const androidMetadataReaderVersion = 1;
+const androidMetadataReaderVersion = 2;
 
 abstract interface class AndroidImportMetadataCache {
   Future<CachedAndroidAudio?> lookup(AudioDocumentRevision revision);

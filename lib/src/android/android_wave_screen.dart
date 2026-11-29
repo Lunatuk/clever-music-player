@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import '../appearance/appearance_theme.dart';
 import '../domain/models/models.dart';
 import '../domain/repositories/playlist_repository.dart';
+import '../library/genre_preferences.dart';
 import '../player/player_service.dart';
 import '../player/player_state.dart';
 import '../queue/playback_queue_service.dart';
 import '../queue/queue_state.dart';
 import '../ui/track_artwork.dart';
+import '../ui/genre_filter_button.dart';
 import '../ui/track_display_helpers.dart';
 import 'android_now_playing_screen.dart';
 import 'android_track_actions.dart';
@@ -212,6 +214,12 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
                             },
                     ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              GenreFilterButton(
+                preferences: widget.queue.genres,
+                scope: GenreScope.wave,
+                loadTracks: widget.queue.genreCandidates,
               ),
             ],
           ),

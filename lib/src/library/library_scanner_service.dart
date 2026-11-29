@@ -285,7 +285,15 @@ final class LibraryScannerService {
         ? metadataReader as EmbeddedYandexIdentityReader
         : null;
     final identitySetting = 'scan.yandex-source-ids.v1.$folderId';
+    final genreSetting = 'scan.multiple-genres.v1.$folderId';
     final settings = settingsRepository;
+    final genresReader = metadataReader is AudioMetadataReaderService
+        ? metadataReader as AudioMetadataReaderService
+        : null;
+    final backfillGenres = settings != null &&
+        genresReader != null &&
+        importer != null &&
+        await settings.readString(genreSetting) != '1';
     final backfillIdentities = settings != null &&
         importer != null &&
         identityReader != null &&
@@ -499,20 +507,30 @@ final class LibraryScannerService {
           if (existingId != null &&
               !contentChanged &&
               _isUnchangedFile(existingByPath!, fileStat)) {
-            if (backfillIdentities && fingerprint != null) {
+            final repairGenre = backfillGenres &&
+                existingByPath.metadataSource != MetadataSource.manual;
+            final repairIdentity = backfillIdentities && fingerprint != null;
+            if ((repairGenre || repairIdentity) && fingerprint != null) {
               report(LibraryScanStage.readingMetadata);
-              final identity = await metrics.measure(ScanTimingPhase.metadata,
-                  () => identityReader.readYandexIdentity(entity));
+              final identity = repairIdentity
+                  ? await metrics.measure(ScanTimingPhase.metadata,
+                      () => identityReader.readYandexIdentity(entity))
+                  : null;
+              final genre = repairGenre
+                  ? await metrics.measure(ScanTimingPhase.metadata,
+                      () => genresReader.readEmbeddedGenres(entity))
+                  : null;
               activeControl.throwIfCancelled();
               pendingTracks.add(_PreparedScanTrack(
                   existingByPath.copyWith(
+                      genre: genre,
                       contentHash: contentHash,
                       lastSeenAt: now,
                       isMissing: false,
                       updatedAt: now),
                   fingerprint,
                   yandexIdentity: identity,
-                  identityRead: true));
+                  identityRead: repairIdentity));
             } else {
               updatedTracks++;
               scanStateOnlyTrackIds.add(existingId);
@@ -666,6 +684,11 @@ final class LibraryScannerService {
         } else if (backfillIdentities) {
           await settings.writeString(identitySetting, '1');
         }
+      }
+      if (backfillGenres &&
+          errors.isEmpty &&
+          !activeControl.isCancellationRequested) {
+        await settings.writeString(genreSetting, '1');
       }
     }
 

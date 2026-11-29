@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:convert';
 
 import 'package:clever_music_player/src/domain/models/models.dart';
 import 'package:clever_music_player/src/library/metadata_enrichment.dart';
@@ -8,6 +9,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('M4A reads each genre value from a single iTunes genre atom', () async {
+    final directory = await Directory.systemTemp.createTemp('cmp_mp4_genre_');
+    addTearDown(() => directory.delete(recursive: true));
+    Uint8List atom(String kind, List<int> body) => Uint8List.fromList([
+          ...((ByteData(4)..setUint32(0, body.length + 8))
+              .buffer
+              .asUint8List()),
+          ...latin1.encode(kind),
+          ...body,
+        ]);
+    Uint8List value(String genre) =>
+        atom('data', [0, 0, 0, 1, 0, 0, 0, 0, ...utf8.encode(genre)]);
+    final genres = atom('©gen', [...value('Indie Rock'), ...value('R&B')]);
+    final meta = atom('meta', [0, 0, 0, 0, ...atom('ilst', genres)]);
+    final file = File(p.join(directory.path, 'test.m4a'));
+    await file.writeAsBytes([
+      ...atom('ftyp', latin1.encode('M4A ')),
+      ...atom('moov', atom('udta', meta)),
+    ]);
+    expect(await const AudioMetadataReaderService().readEmbeddedGenres(file),
+        'Indie Rock; R&B');
+  });
+
   test('fallback metadata reader derives metadata from file', () async {
     final tempDirectory = await Directory.systemTemp.createTemp(
       'clever_music_metadata_test_',

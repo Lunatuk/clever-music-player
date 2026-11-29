@@ -172,6 +172,17 @@ class MP4Parser extends TagParser<Mp4Metadata> {
     } else if (box.type == "chpl") {
       // `chpl` is a chapter list atom used by many MP4/M4A encoders.
       _parseChapterListBox(buffer.read(box.size - 8));
+    } else if (box.type == '©gen') {
+      if (box.size <= 16384) {
+        final values = _genreValues(buffer.read(box.size - 8));
+        final genre = [
+          if (tags.genre case final previous?) previous,
+          ...values
+        ];
+        if (genre.isNotEmpty) tags.genre = genre.join('; ');
+      } else {
+        buffer.skip(box.size - 8);
+      }
     } else if (box.type[0] == "©" ||
         [
           "gnre",
@@ -222,9 +233,6 @@ class MP4Parser extends TagParser<Mp4Metadata> {
         case "lyr":
           tags.lyrics = value;
           break;
-        case "gen":
-          tags.genre = value;
-          break;
         case "day":
           final intDay = int.tryParse(value);
 
@@ -258,8 +266,13 @@ class MP4Parser extends TagParser<Mp4Metadata> {
           break;
       }
     } else if (box.type == "----") {
+      if (box.size < 44 || box.size > 16384) {
+        buffer.skip(box.size - 8);
+        return;
+      }
       final mean = _readBox(buffer);
-      String.fromCharCodes(buffer.read(mean.size - 8)); // mean value
+      final namespace =
+          String.fromCharCodes(buffer.read(mean.size - 8).sublist(4));
 
       final name = _readBox(buffer);
 
@@ -268,6 +281,19 @@ class MP4Parser extends TagParser<Mp4Metadata> {
       final dataBox = _readBox(buffer);
       final data = buffer.read(dataBox.size - 8);
       final finalValue = String.fromCharCodes(data.sublist(8));
+
+      final gainKey = nameValue.toLowerCase();
+      if ((namespace == 'com.apple.iTunes' ||
+              namespace == 'org.hydrogenaudio.replaygain') &&
+          const {
+            'replaygain_track_gain',
+            'replaygain_track_peak',
+            'replaygain_album_gain',
+            'replaygain_album_peak',
+          }.contains(gainKey) &&
+          finalValue.length <= 64) {
+        tags.replayGain.putIfAbsent(gainKey, () => finalValue);
+      }
 
       switch (nameValue) {
         case "iTunes_CDDB_TrackNumber":
@@ -286,6 +312,34 @@ class MP4Parser extends TagParser<Mp4Metadata> {
     } else {
       buffer.setPositionSync(buffer.fileCursor + box.size - 8);
     }
+  }
+
+  List<String> _genreValues(Uint8List payload) {
+    if (payload.length < 4) return const [];
+    if (payload.length < 8 ||
+        String.fromCharCodes(payload.sublist(4, 8)) != 'data') {
+      return [_decodeString(payload.sublist(4))];
+    }
+    final values = <String>[];
+    final bytes = ByteData.sublistView(payload);
+    for (var offset = 0; offset + 16 <= payload.length;) {
+      final size = bytes.getUint32(offset);
+      if (size < 16 ||
+          size > payload.length - offset ||
+          bytes.getUint32(offset + 4) != 0x64617461) break;
+      final type = bytes.getUint32(offset + 8);
+      final start = offset + 16;
+      final end = offset + size;
+      if (type == 1) {
+        values.add(_decodeString(payload.sublist(start, end)));
+      } else if (type == 2 && (end - start).isEven) {
+        values.add(String.fromCharCodes([
+          for (var i = start; i < end; i += 2) bytes.getUint16(i),
+        ]).replaceFirst('\uFEFF', ''));
+      }
+      offset = end;
+    }
+    return values;
   }
 
   String _decodeString(Uint8List value) {

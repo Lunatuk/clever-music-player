@@ -142,6 +142,11 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         call.argument<Number>("batch")?.toLong()?.let { inspectionBatches.current(it)?.cancel() }
                         result.success(null)
                     }
+                    "readReplayGain" -> onWorker(result) {
+                        val uri = call.argument<String>("uri")?.let(Uri::parse) ?: error("invalid_uri")
+                        check(uri.scheme == "content" && hasPersistentRead(uri))
+                        readSourceTags(uri)?.gain
+                    }
                     "inspectAudio" -> onWorker(result) {
                         val startedAt = System.nanoTime()
                         val timings = AudioInspectionTimings()
@@ -496,18 +501,8 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         check(size != 0L)
         var queryUs = (System.nanoTime() - queryAt) / 1000
         val sourceAt = System.nanoTime()
-        val sourceComments = contentResolver.openAssetFileDescriptor(uri, "r").use { asset ->
-            check(asset != null && asset.declaredLength != 0L)
-            // Use only this granted descriptor, including its declared subrange.
-            // Unsupported/non-seekable tags must not prevent normal audio import.
-            runCatching {
-                val offset = asset.startOffset
-                val length = asset.declaredLength
-                asset.createInputStream().use { input ->
-                    AudioSourceComments.read(input.channel, offset, length)
-                }
-            }.getOrNull()
-        }
+        val sourceTags = readSourceTags(uri)
+        val sourceComments = sourceTags?.comments
         val sourceUs = (System.nanoTime() - sourceAt) / 1000
         val metadata = mutableMapOf<String, Any?>("name" to name, "size" to size,
             "sourceComments" to sourceComments)
@@ -532,6 +527,9 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                 )) metadata[key] = reader.extractMetadata(code)
             } finally {
                 tagsUs = (System.nanoTime() - tagsAt) / 1000
+            }
+            sourceTags?.genres?.takeIf { it.isNotEmpty() }?.let {
+                metadata["genre"] = it.joinToString("; ")
             }
             val artworkAt = System.nanoTime()
             try {
@@ -561,6 +559,16 @@ class AudioDocumentsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             "tagsUs" to tagsUs, "artworkUs" to artworkUs)
         return metadata
     }
+
+    private fun readSourceTags(uri: Uri): AudioSourceComments.Tags? = runCatching {
+        contentResolver.openAssetFileDescriptor(uri, "r").use { asset ->
+            check(asset != null && asset.declaredLength != 0L)
+            // Read only the granted descriptor and its declared subrange.
+            asset.createInputStream().use { input ->
+                AudioSourceComments.readTags(input.channel, asset.startOffset, asset.declaredLength)
+            }
+        }
+    }.getOrNull()
 
     private fun thumbnail(picture: ByteArray): ByteArray? {
         if (picture.size > 8 * 1024 * 1024) return null

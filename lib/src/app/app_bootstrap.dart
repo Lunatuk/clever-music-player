@@ -89,8 +89,10 @@ Future<AppDependencies> bootstrapApplication(
         trackUserState: repositories.trackUserState,
         playbackEvents: repositories.playbackEvents,
         recommendationService: recommendations,
+        settings: repositories.settings,
         diagnostics: diagnostics);
     owned.add(AppCleanupAction(AppResource.queue, queue.dispose));
+    await queue.genres.restore();
     final library = LibraryController(
         directoryPicker: local.directoryPicker,
         scanFolder: scanner.scanFolder,

@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:clever_music_player/src/data/drift/app_database.dart';
 import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
 import 'package:clever_music_player/src/diagnostics/diagnostics_service.dart';
+import 'package:clever_music_player/src/domain/models/genre_filter.dart';
 import 'package:clever_music_player/src/domain/models/models.dart';
 import 'package:clever_music_player/src/domain/repositories/track_repository.dart';
+import 'package:clever_music_player/src/library/genre_preferences.dart';
 import 'package:clever_music_player/src/player/just_audio_player_service.dart';
 import 'package:clever_music_player/src/player/player_state.dart';
+import 'package:clever_music_player/src/player/replay_gain.dart';
 import 'package:clever_music_player/src/player/transition_player_service.dart';
 import 'package:clever_music_player/src/player/windows_playback_cache.dart';
 import 'package:clever_music_player/src/queue/playback_queue_service.dart';
@@ -194,6 +197,55 @@ void main() {
     await tick();
     expect(f.second.setVolumes.last, closeTo(2 / 3, .001));
     expect(await f.starts(f.b), 1);
+  });
+
+  test('ReplayGain follows each deck in a fade and restores after restart',
+      () async {
+    const trackGain = (mode: ReplayGainMode.track, preampDb: 0.0);
+    await f.player.setReplayGain(trackGain);
+    await f.startFade();
+    f.clock.advance(const Duration(seconds: 1));
+    await tick();
+    expect(f.first.setVolumes.last, closeTo(.5 * 2 / 3, .001));
+    expect(f.second.setVolumes.last, closeTo(.25 / 3, .001));
+    expect(f.player.volume, 1);
+    await f.player.setReplayGain(defaultReplayGain);
+    expect(f.first.setVolumes.last, closeTo(2 / 3, .001));
+    expect(f.second.setVolumes.last, closeTo(1 / 3, .001));
+    await f.player.setReplayGain(trackGain);
+
+    final reopened = _Fixture(f.database, f.repositories, f.tracks);
+    try {
+      await reopened.player.restoreSettings();
+      expect(reopened.player.replayGain, trackGain);
+      await reopened.player.playTrack(f.b);
+      expect(reopened.first.setVolumes.last, closeTo(.25, .001));
+    } finally {
+      await reopened.player.dispose();
+    }
+  });
+
+  test('Wave requires selected genres without filtering the manual queue',
+      () async {
+    await f.repositories.tracks.upsertTrack(f.a.copyWith(genre: 'Indie Rock'));
+    await f.repositories.tracks.upsertTrack(f.b.copyWith(genre: 'Jazz'));
+    await f.queue.genres.update(GenreScope.wave,
+        const GenreFilter(included: {'rock'}, subgenres: true));
+    await f.queue.playSmartNext();
+    expect(f.player.currentTrack?.id, f.a.id);
+    expect(f.queue.state.recommendationCandidates.map((item) => item.track.id),
+        everyElement(f.a.id));
+
+    await f.queue.genres.update(
+        GenreScope.wave,
+        const GenreFilter(
+            included: {'rock'}, excluded: {'indie rock'}, subgenres: true));
+    await f.queue.playSmartNext();
+    expect(f.player.currentTrack?.id, f.a.id);
+    expect(f.queue.state.lastError, contains('жанровый фильтр'));
+    await f.queue.addToQueue(f.b);
+    await f.queue.next();
+    expect(f.player.currentTrack?.id, f.b.id);
   });
 
   test('mute and volume affect both fade outputs without changing the gains',
@@ -814,11 +866,13 @@ class _Fixture {
             settings: repositories.settings,
             audioEngine: first,
             fileExists: (_) => true,
+            replayGainReader: _gainForTrack,
             isWindows: false),
         second: JustAudioPlayerService(
             playbackEvents: repositories.playbackEvents,
             audioEngine: second,
             fileExists: (_) => true,
+            replayGainReader: _gainForTrack,
             isWindows: false),
         settings: repositories.settings,
         fadeClock: clock);
@@ -831,6 +885,8 @@ class _Fixture {
     ..loadedDuration = const Duration(seconds: 60);
   final clock = _Clock();
   late final TransitionPlayerService player;
+  Future<ReplayGainTags> _gainForTrack(Track track) async =>
+      ReplayGainTags(trackDb: track.title == 'a' ? -6.0206 : -12.0412);
   PlaybackQueueService? _queue;
   PlaybackQueueService get queue => _queue ??= PlaybackQueueService(
       playerService: player,

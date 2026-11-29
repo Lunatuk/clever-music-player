@@ -21,6 +21,9 @@ import '../domain/repositories/track_repository.dart';
 import '../domain/repositories/track_user_state_repository.dart';
 import '../library/artwork_cache_service.dart';
 import '../library/library_track_list.dart';
+import '../library/genre_preferences.dart';
+import '../domain/models/genre_filter.dart';
+import '../ui/genre_filter_button.dart';
 import '../library/library_track_variants.dart';
 import '../player/player_service.dart';
 import '../player/player_state.dart';
@@ -268,7 +271,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     String,
     LibraryTrackSortOption,
     _FeedbackFilter,
-    Map<int, TrackFeedback>?
+    Map<int, TrackFeedback>?,
+    GenreFilter,
   )? _viewInput;
   LibraryTrackView? _cachedView;
 
@@ -276,11 +280,16 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   void initState() {
     super.initState();
     _variantEvidenceStream = widget.libraryVariants?.watchEvidence();
+    widget.queue?.genres.addListener(_onGenresChanged);
   }
 
   @override
   void didUpdateWidget(AndroidLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.queue, widget.queue)) {
+      oldWidget.queue?.genres.removeListener(_onGenresChanged);
+      widget.queue?.genres.addListener(_onGenresChanged);
+    }
     if (!identical(oldWidget.libraryVariants, widget.libraryVariants)) {
       _variantEvidenceStream = widget.libraryVariants?.watchEvidence();
     }
@@ -315,13 +324,16 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   LibraryTrackView _trackView(List<Track> tracks,
       LibraryVariantEvidence evidence, Map<int, TrackFeedback> feedback) {
     final filter = _filter.feedback;
+    final genres =
+        widget.queue?.genres[GenreScope.library] ?? const GenreFilter();
     final input = (
       tracks,
       evidence,
       _query,
       _sort,
       _filter,
-      filter == null ? null : feedback
+      filter == null ? null : feedback,
+      genres,
     );
     if (input == _viewInput) return _cachedView!;
     final view = buildLibraryTrackView(
@@ -331,14 +343,38 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
         searchQuery: _query,
         showMissingTracks: false,
         sortOption: _sort,
-        evidence: evidence);
+        evidence: evidence,
+        genreFilter: genres);
     _viewInput = input;
     _cachedView = view;
     return view;
   }
 
+  void _onGenresChanged() {
+    if (mounted &&
+        !identical(_viewInput?.$7, widget.queue?.genres[GenreScope.library])) {
+      setState(() {});
+    }
+  }
+
+  Future<List<Track>> _libraryGenreTracks() async {
+    final input = _viewInput;
+    if (input == null) return const [];
+    final (tracks, evidence, query, sort, filter, feedback, _) = input;
+    return buildLibraryTrackView(
+      tracks: filter.feedback == null
+          ? tracks
+          : tracks.where((track) => feedback?[track.id] == filter.feedback),
+      searchQuery: query,
+      showMissingTracks: false,
+      sortOption: sort,
+      evidence: evidence,
+    ).tracks;
+  }
+
   @override
   void dispose() {
+    widget.queue?.genres.removeListener(_onGenresChanged);
     _search.dispose();
     super.dispose();
   }
@@ -627,6 +663,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                                     checked: _sort == option,
                                     child: Text(option.label)),
                             ]),
+                    if (widget.queue case final queue?)
+                      GenreFilterButton(
+                        preferences: queue.genres,
+                        scope: GenreScope.library,
+                        loadTracks: _libraryGenreTracks,
+                        compact: true,
+                      ),
                     if (widget.compareAudio != null)
                       IconButton(
                         tooltip: 'Сравнить аудио',
