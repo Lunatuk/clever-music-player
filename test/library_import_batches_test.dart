@@ -345,7 +345,8 @@ final class _ImportAdapter implements TrackRepository, TrackImportRepository {
   @override
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
           {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-              const {}}) =>
+              const {},
+          Set<String> unchangedDocuments = const {}}) =>
       save(tracks);
   @override
   Future<Track?> findByPath(String filePath) => inner.findByPath(filePath);

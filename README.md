@@ -1,8 +1,9 @@
 # Clever Music Player
 
-The current Android build is **0.24.0 (2089)**. The library, Wave and playlists
-are available as tabs with one shared mini-player. Library folders, Yandex Music,
-appearance and audio controls are in Settings. The current Windows build is
+The current Android build is **0.25.0 (2090)**. Wave is the opening tab and its
+animated surface follows playback and appearance settings. Swipe the mini-player
+up to open full playback. Exact file copies can be checked from Settings.
+The current Windows build is
 **0.23.0 (2088)**. See the [manual checks](docs/MANUAL_CHECKS.md) and
 [roadmap](docs/ROADMAP.md).
 

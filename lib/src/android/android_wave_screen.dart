@@ -14,6 +14,7 @@ import '../ui/track_display_helpers.dart';
 import 'android_now_playing_screen.dart';
 import 'android_track_actions.dart';
 import 'android_track_editor.dart';
+import 'android_wave_surface.dart';
 
 typedef _WavePlayback = ({
   Track? track,
@@ -35,6 +36,7 @@ final class AndroidWaveScreen extends StatefulWidget {
     required this.playlists,
     this.editor,
     this.stop,
+    this.onSettings,
     this.embedded = false,
   });
 
@@ -43,6 +45,7 @@ final class AndroidWaveScreen extends StatefulWidget {
   final PlaylistRepository playlists;
   final AndroidTrackEditor? editor;
   final Future<void> Function()? stop;
+  final VoidCallback? onSettings;
   final bool embedded;
 
   @override
@@ -63,17 +66,9 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
     }
   }
 
-  Future<void> _toggle() {
-    final player = widget.player;
-    final queue = widget.queue;
-    final state = player.state;
-    if (!queue.state.isWaveCurrentSource ||
-        state.currentTrack == null ||
-        state.status == PlayerPlaybackStatus.error) {
-      return _command(queue.playSmartNext);
-    }
-    return _command(state.isPlaying ? player.pause : player.play);
-  }
+  Future<void> _togglePlayback() => _command(
+        widget.player.isPlaying ? widget.player.pause : widget.player.play,
+      );
 
   void _openPlayer() => Navigator.of(context).push(appearanceRoute<void>(
       context,
@@ -89,6 +84,14 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
         appBar: AppBar(
           automaticallyImplyLeading: !widget.embedded,
           title: const Text('Волна'),
+          actions: [
+            if (widget.onSettings != null)
+              IconButton(
+                tooltip: 'Настройки',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: widget.onSettings,
+              ),
+          ],
         ),
         body: SafeArea(
           top: false,
@@ -108,142 +111,220 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
       );
 
   Widget _content(QueueState state, _WavePlayback playback) {
-    final waveTrack = state.isWaveCurrentSource ? playback.track : null;
-    final resume =
-        waveTrack != null && playback.status != PlayerPlaybackStatus.error;
+    final track = playback.track;
     final busy =
         state.isChoosingNext || playback.status == PlayerPlaybackStatus.loading;
-    final playing = resume && playback.playing;
-    final label = playing
-        ? 'Пауза'
-        : resume
-            ? 'Продолжить волну'
-            : 'Запустить волну';
     final text = Theme.of(context).textTheme;
     final unavailable = _waveError(state);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-      child: Center(
-        child: SizedBox(
-          width: 520,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (waveTrack == null)
-                Card(
-                  margin: EdgeInsets.zero,
-                  color: Theme.of(context).colorScheme.surfaceContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(children: [
-                      Icon(Icons.graphic_eq_rounded,
-                          color: Theme.of(context).colorScheme.primary),
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: Text('Подбор из локальной медиатеки',
-                              style: text.titleMedium)),
-                    ]),
+    return LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+              child: Center(
+                child: SizedBox(
+                  width: 560,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _hero(state, playback,
+                          busy: busy,
+                          height: (constraints.maxHeight * .58)
+                              .clamp(206.0, 340.0)),
+                      if (track != null &&
+                          !state.isWaveCurrentSource &&
+                          playback.status != PlayerPlaybackStatus.error)
+                        Align(
+                          child: TextButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () => _command(widget.queue.playSmartNext),
+                            icon: const Icon(Icons.graphic_eq_rounded),
+                            label: const Text('Запустить волну'),
+                          ),
+                        ),
+                      if (busy)
+                        const Padding(
+                            padding: EdgeInsets.only(top: 12),
+                            child: LinearProgressIndicator()),
+                      if (unavailable != null)
+                        Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(unavailable,
+                                style: TextStyle(
+                                    color:
+                                        Theme.of(context).colorScheme.error))),
+                      const SizedBox(height: 18),
+                      Text('Режим подбора', style: text.titleMedium),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final mode in WaveMode.values)
+                            ChoiceChip(
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(mode.label),
+                              ),
+                              selected: mode == state.selectedWaveMode,
+                              onSelected: busy
+                                  ? null
+                                  : (selected) {
+                                      if (selected) {
+                                        widget.queue.setWaveMode(mode);
+                                      }
+                                    },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      GenreFilterButton(
+                        preferences: widget.queue.genres,
+                        scope: GenreScope.wave,
+                        loadTracks: widget.queue.genreCandidates,
+                      ),
+                    ],
                   ),
-                )
-              else
-                AndroidTrackDetails(
-                    track: waveTrack,
-                    editor: widget.editor,
-                    builder: (context, waveTrack) => Card(
-                          margin: EdgeInsets.zero,
+                ),
+              ),
+            ));
+  }
+
+  Widget _hero(QueueState queueState, _WavePlayback playback,
+      {required bool busy, required double height}) {
+    final colors = Theme.of(context).colorScheme;
+    final track = playback.track;
+    final canControl =
+        track != null && playback.status != PlayerPlaybackStatus.error;
+    final glass = colors.surface.withValues(alpha: .66);
+    final centerGlass = Color.alphaBlend(colors.primary.withValues(alpha: .22),
+        colors.surface.withValues(alpha: .65));
+    final outline =
+        BorderSide(color: colors.outlineVariant.withValues(alpha: .68));
+    Widget transport(IconData icon, String label, VoidCallback? command,
+            {bool main = false}) =>
+        IconButton(
+          tooltip: label,
+          icon: Icon(icon, size: main ? 38 : 29),
+          onPressed: command,
+          style: IconButton.styleFrom(
+            minimumSize: Size.square(main ? 76 : 56),
+            backgroundColor: main ? centerGlass : glass,
+            foregroundColor: colors.onSurface,
+            side: outline,
+          ),
+        );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: AndroidWaveSurface(playing: playback.playing && canControl),
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: height),
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    if (canControl)
+                      Wrap(
+                        key: const ValueKey('android-wave-controls'),
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          transport(
+                              Icons.skip_previous_rounded,
+                              'Предыдущий трек',
+                              busy
+                                  ? null
+                                  : () => _command(widget.queue.previous)),
+                          transport(
+                            playback.playing
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            playback.playing
+                                ? 'Пауза'
+                                : (queueState.isWaveCurrentSource
+                                    ? 'Продолжить волну'
+                                    : 'Воспроизвести'),
+                            busy ? null : _togglePlayback,
+                            main: true,
+                          ),
+                          transport(
+                              Icons.skip_next_rounded,
+                              'Следующий трек',
+                              busy || !queueState.canAdvance
+                                  ? null
+                                  : () => _command(widget.queue.next)),
+                        ],
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => _command(widget.queue.playSmartNext),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: centerGlass,
+                          foregroundColor: colors.onSurface,
+                          side: outline,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 21, vertical: 15),
+                        ),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 30),
+                        label: const Text('Запустить волну',
+                            textAlign: TextAlign.center),
+                      ),
+                    if (track != null)
+                      AndroidTrackDetails(
+                        track: track,
+                        editor: widget.editor,
+                        builder: (context, track) => Material(
+                          color: glass,
+                          borderRadius: BorderRadius.circular(16),
+                          clipBehavior: Clip.antiAlias,
                           child: ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 8),
+                            contentPadding:
+                                const EdgeInsets.only(left: 10, right: 2),
                             leading: TrackArtwork(
-                                track: waveTrack,
-                                size: 48,
-                                borderRadius:
-                                    AppearanceTokens.of(context).coverRadius),
-                            title: Text(waveTrack.displayTitle,
+                              track: track,
+                              size: 44,
+                              borderRadius:
+                                  AppearanceTokens.of(context).coverRadius,
+                            ),
+                            title: Text(track.displayTitle,
                                 maxLines: 2, overflow: TextOverflow.ellipsis),
-                            subtitle: Text(artistLabel(waveTrack),
+                            subtitle: Text(artistLabel(track),
                                 maxLines: 1, overflow: TextOverflow.ellipsis),
                             onTap: _openPlayer,
                             trailing: AndroidTrackActions(
-                                track: waveTrack,
-                                feedback:
-                                    isSameTrack(waveTrack, state.currentTrack)
-                                        ? androidTrackFeedback(
-                                            state.currentTrackUserState)
-                                        : null,
-                                queue: widget.queue,
-                                playlists: widget.playlists,
-                                editor: widget.editor,
-                                nowPlaying: true),
+                              track: track,
+                              feedback:
+                                  isSameTrack(track, queueState.currentTrack)
+                                      ? androidTrackFeedback(
+                                          queueState.currentTrackUserState)
+                                      : null,
+                              queue: widget.queue,
+                              playlists: widget.playlists,
+                              editor: widget.editor,
+                              nowPlaying: true,
+                            ),
                           ),
-                        )),
-              const SizedBox(height: 16),
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  if (waveTrack != null && !widget.embedded)
-                    IconButton(
-                        tooltip: 'Предыдущий трек',
-                        onPressed:
-                            busy ? null : () => _command(widget.queue.previous),
-                        icon: const Icon(Icons.skip_previous_rounded)),
-                  FilledButton.icon(
-                    onPressed: busy ? null : _toggle,
-                    icon: Icon(playing
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded),
-                    label: Text(label),
-                  ),
-                  if (waveTrack != null && !widget.embedded)
-                    IconButton(
-                        tooltip: 'Следующий трек',
-                        onPressed: busy || !state.canAdvance
-                            ? null
-                            : () => _command(widget.queue.next),
-                        icon: const Icon(Icons.skip_next_rounded)),
-                ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
-              if (busy)
-                const Padding(
-                    padding: EdgeInsets.only(top: 12),
-                    child: LinearProgressIndicator()),
-              if (unavailable != null)
-                Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(unavailable,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error))),
-              const SizedBox(height: 24),
-              Text('Режим подбора', style: text.titleMedium),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final mode in WaveMode.values)
-                    ChoiceChip(
-                      label: Text(mode.label),
-                      selected: mode == state.selectedWaveMode,
-                      onSelected: busy
-                          ? null
-                          : (selected) {
-                              if (selected) widget.queue.setWaveMode(mode);
-                            },
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              GenreFilterButton(
-                preferences: widget.queue.genres,
-                scope: GenreScope.wave,
-                loadTracks: widget.queue.genreCandidates,
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

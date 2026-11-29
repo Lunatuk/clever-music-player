@@ -197,6 +197,7 @@ final class DriftTrackRepository
         PlaybackSessionTrackRepository,
         TrackScanRepository,
         TrackContentHashRepository,
+        ObservedTrackHashRepository,
         TrackImportRepository,
         TrackExternalIdentityCountRepository,
         TrackLibraryCountRepository {
@@ -215,19 +216,25 @@ final class DriftTrackRepository
 
   @override
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
-      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-          const {}}) {
+      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities = const {},
+      Set<String> unchangedDocuments = const {}}) {
     if (tracks.length > TrackImportRepository.maxBatchSize) {
       throw ArgumentError.value(tracks.length, 'tracks.length');
     }
     if (tracks.isEmpty) {
-      if (embeddedYandexIdentities.isNotEmpty) {
+      if (embeddedYandexIdentities.isNotEmpty ||
+          unchangedDocuments.isNotEmpty) {
         throw ArgumentError('Для ссылки требуется импортируемый файл.');
       }
       return Future.value(const []);
     }
     final incoming = List<Track>.of(tracks);
     final paths = incoming.map((track) => track.filePath).toSet();
+    final unchanged = Set<String>.of(unchangedDocuments);
+    if (!paths.containsAll(unchanged)) {
+      throw ArgumentError(
+          'Повторно проверенный источник должен входить в импорт.');
+    }
     final identities =
         Map<String, ExternalTrackIdentity?>.of(embeddedYandexIdentities);
     if (identities.keys.any((path) => !paths.contains(path)) ||
@@ -261,6 +268,15 @@ final class DriftTrackRepository
             customArtworkHash: Value(current.customArtworkHash),
             customArtworkMimeType: Value(current.customArtworkMimeType),
           );
+          if (track.source is ContentUriAudioSource &&
+              unchanged.contains(track.filePath) &&
+              track.contentHash == null &&
+              track.fileSizeBytes != null &&
+              FileContentIdentity.tryParse(current.contentHash)?.sizeBytes ==
+                  track.fileSizeBytes &&
+              current.contentHash != null) {
+            values = values.copyWith(contentHash: Value(current.contentHash));
+          }
           if (current.metadataSource == MetadataSource.manual.storageKey) {
             values = values.copyWith(
               stableId: Value(current.stableId),
@@ -355,6 +371,30 @@ final class DriftTrackRepository
           _database.tracks,
           TracksCompanion(contentHash: Value(entry.value)),
           where: (table) => table.id.equals(entry.key),
+        );
+      }
+    });
+  }
+
+  @override
+  Future<void> updateObservedHashes(
+      List<({Track observed, String? hash})> proofs) {
+    return _database.batch((batch) {
+      for (final proof in proofs) {
+        final track = proof.observed;
+        final id = track.id;
+        if (id == null) continue;
+        batch.update(
+          _database.tracks,
+          TracksCompanion(contentHash: Value(proof.hash)),
+          where: (row) =>
+              row.id.equals(id) &
+              row.filePath.equals(track.filePath) &
+              row.isMissing.equals(false) &
+              row.fileSizeBytes.equalsNullable(track.fileSizeBytes) &
+              row.modifiedAt.equalsNullable(track.modifiedAt) &
+              row.lastSeenAt.equalsNullable(track.lastSeenAt) &
+              row.contentHash.equalsNullable(track.contentHash),
         );
       }
     });

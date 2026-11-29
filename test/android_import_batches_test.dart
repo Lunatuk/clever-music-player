@@ -387,8 +387,8 @@ final class _Imports implements TrackImportRepository {
   Future<void> Function(List<Track>)? beforeWrite;
   @override
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
-      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-          const {}}) async {
+      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities = const {},
+      Set<String> unchangedDocuments = const {}}) async {
     sizes.add(tracks.length);
     links.add(Map.of(embeddedYandexIdentities));
     await beforeWrite?.call(tracks);

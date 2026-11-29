@@ -13,7 +13,9 @@ final class AndroidSourceFingerprintProbe implements SourceFingerprintProbe {
             const MethodChannel(
                 'dev.lunatuk.clever_music_player/audio_fingerprint');
   final MethodChannel _channel;
-  int _requestId = 0;
+  // Downloads and the library check use different probes on the same engine.
+  // A rejected concurrent read must never cancel the other probe's request.
+  static int _nextRequestId = 0;
   bool _closed = false;
   Completer<void>? _active;
   LibraryScanControl? _control;
@@ -35,8 +37,8 @@ final class AndroidSourceFingerprintProbe implements SourceFingerprintProbe {
     final done = Completer<void>();
     _active = done;
     _control = control;
-    _requestId = _requestId == 0x7fffffff ? 1 : _requestId + 1;
-    final id = _requestId;
+    _nextRequestId = _nextRequestId == 0x7fffffff ? 1 : _nextRequestId + 1;
+    final id = _nextRequestId;
     // Send the read first so a cancellation cannot arrive before admission.
     final read = _channel.invokeMapMethod<String, dynamic>('fingerprintAudio', {
       'requestId': id,

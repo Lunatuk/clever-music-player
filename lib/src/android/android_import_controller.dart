@@ -385,6 +385,7 @@ final class AndroidImportController extends ChangeNotifier {
               ),
               identity: identity,
               cacheEntry: cacheEntry,
+              unchangedDocument: cached != null,
               commentsRead: comments != null));
         } on Object {
           if (_stopped) break;
@@ -657,6 +658,9 @@ final class AndroidImportController extends ChangeNotifier {
           ], embeddedYandexIdentities: {
             for (final row in batch)
               if (row.commentsRead) row.track.filePath: row.identity,
+          }, unchangedDocuments: {
+            for (final row in batch)
+              if (row.unchangedDocument) row.track.filePath,
           });
       final entries = [
         for (final row in batch)
@@ -804,10 +808,14 @@ int Function() _monotonicClock() {
 
 final class _PreparedImport {
   const _PreparedImport(this.track,
-      {required this.identity, required this.commentsRead, this.cacheEntry});
+      {required this.identity,
+      required this.commentsRead,
+      required this.unchangedDocument,
+      this.cacheEntry});
   final Track track;
   final ExternalTrackIdentity? identity;
   final bool commentsRead;
+  final bool unchangedDocument;
   final CachedAndroidAudio? cacheEntry;
 }
 

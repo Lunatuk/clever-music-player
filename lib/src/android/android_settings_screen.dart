@@ -18,6 +18,7 @@ final class AndroidSettingsScreen extends StatelessWidget {
     this.appearance,
     this.playback,
     this.queueScreen,
+    this.copiesScreen,
     this.sourceSettings,
   });
 
@@ -26,6 +27,7 @@ final class AndroidSettingsScreen extends StatelessWidget {
   final AppearanceController? appearance;
   final PlaybackTransitions? playback;
   final WidgetBuilder? queueScreen;
+  final WidgetBuilder? copiesScreen;
   final WidgetBuilder? sourceSettings;
 
   void _open(BuildContext context, WidgetBuilder page) =>
@@ -89,6 +91,12 @@ final class AndroidSettingsScreen extends StatelessWidget {
                 ),
               ),
             ],
+            if (copiesScreen case final builder?)
+              ListTile(
+                leading: const Icon(Icons.content_copy_rounded),
+                title: const Text('Точные копии'),
+                onTap: () => _open(context, builder),
+              ),
             if (sourceSettings case final builder?)
               ListTile(
                 leading: const Icon(Icons.cloud_sync_outlined),

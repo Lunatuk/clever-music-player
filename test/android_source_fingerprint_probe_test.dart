@@ -45,10 +45,11 @@ void main() {
       () async {
     expect((await read()).digest, abcHash);
     expect(calls.single.method, 'fingerprintAudio');
+    final id = calls.single.arguments['requestId'] as int;
     expect(calls.single.arguments,
-        {'requestId': 1, 'uri': source.storageValue, 'expectedSize': 3});
+        {'requestId': id, 'uri': source.storageValue, 'expectedSize': 3});
     await read();
-    expect(calls.last.arguments['requestId'], 2);
+    expect(calls.last.arguments['requestId'], id + 1);
   });
   for (final status in SourceFingerprintStatus.values
       .where((s) => s != SourceFingerprintStatus.fingerprinted)) {
@@ -58,6 +59,16 @@ void main() {
       expect((await read()).status, status);
     });
   }
+  test('independent probes use distinct request IDs on the same channel',
+      () async {
+    final other = AndroidSourceFingerprintProbe(channel: channel);
+    addTearDown(other.close);
+    await read();
+    await other.fingerprint(source,
+        expectedSize: 3, control: LibraryScanControl());
+    expect(calls.first.arguments['requestId'],
+        isNot(calls.last.arguments['requestId']));
+  });
   for (final malformed in <Object?>[
     null,
     {'requestId': 2, 'status': 'missing'},
@@ -83,7 +94,11 @@ void main() {
     },
   ]) {
     test('malformed result rejected: $malformed', () async {
-      handler = (_) async => malformed;
+      handler = (call) async => malformed is Map<String, Object?> &&
+              malformed['requestId'] == 1 &&
+              malformed['requestId'] is int
+          ? {...malformed, 'requestId': call.arguments['requestId']}
+          : malformed;
       await expectLater(read(), throwsFormatException);
     });
   }
@@ -109,7 +124,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(closed, isFalse);
     gate.complete({
-      'requestId': 1,
+      'requestId': calls.first.arguments['requestId'],
       'status': 'fingerprinted',
       'sizeBytes': 3,
       'digest': abcHash
@@ -126,7 +141,8 @@ void main() {
     await expectLater(read(), throwsStateError);
     gate.completeError(PlatformException(code: 'provider_failure'));
     await expectLater(reading, throwsA(isA<PlatformException>()));
-    handler = (_) async => {'requestId': 2, 'status': 'missing'};
+    handler = (call) async =>
+        {'requestId': call.arguments['requestId'], 'status': 'missing'};
     expect((await read()).status, SourceFingerprintStatus.missing);
   });
 }

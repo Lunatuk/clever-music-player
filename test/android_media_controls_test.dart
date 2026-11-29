@@ -35,6 +35,10 @@ void main() {
   testWidgets(
       'real Android appearance route updates root theme and SQLite without interrupting audio',
       (tester) async {
+    tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(
+        tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
     // This scenario combines a real Drift connection and multiple live SQLite
     // streams. Keep the app and its cleanup in the same async zone as SQLite.
     await tester.runAsync(() async {

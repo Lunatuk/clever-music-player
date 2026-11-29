@@ -80,6 +80,12 @@ abstract interface class TrackContentHashRepository {
   Future<void> updateContentHashes(Map<int, String?> hashesByTrackId);
 }
 
+abstract interface class ObservedTrackHashRepository {
+  /// Ignore a proof when its source row was replaced during file I/O.
+  Future<void> updateObservedHashes(
+      List<({Track observed, String? hash})> proofs);
+}
+
 /// A short, atomic import of already prepared tracks, identified by file path.
 /// No file IO belongs inside this transaction. Existing IDs, source ownership,
 /// user metadata (including cleared fields) and custom covers must survive.
@@ -90,9 +96,11 @@ abstract interface class TrackImportRepository {
   /// Supplied paths replace file-derived Yandex links in the same transaction.
   /// A null identity clears that file's former embedded link. Other origins
   /// retain their provenance. Omitted paths leave their links alone.
+  /// Unchanged documents have a validated metadata-cache revision. Their
+  /// existing full-file proof can survive the metadata upsert.
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
-      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-          const {}});
+      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities = const {},
+      Set<String> unchangedDocuments = const {}});
 }
 
 abstract interface class TrackExternalIdentityCountRepository {

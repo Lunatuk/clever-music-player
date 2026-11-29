@@ -32,6 +32,8 @@ import '../queue/queue_state.dart';
 import 'android_import_controller.dart';
 import 'android_import_metadata_cache.dart';
 import 'android_download_storage_controller.dart';
+import 'android_exact_copies.dart';
+import 'android_exact_copies_screen.dart';
 import 'android_media_check_controller.dart';
 import 'audio_documents.dart';
 import 'android_media_controls.dart';
@@ -41,6 +43,7 @@ import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
 import 'android_settings_screen.dart';
+import 'android_source_fingerprint_probe.dart';
 import 'android_track_actions.dart';
 import 'android_track_editor.dart';
 import 'android_wave_screen.dart';
@@ -64,10 +67,18 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final AndroidMediaCheckController _mediaCheck;
   late final AppearanceController _appearance;
   late final AndroidTrackEditor _trackEditor;
+  late final AndroidExactCopies? _copies;
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
   @override
   void initState() {
     super.initState();
+    final tracks = widget.dependencies.repositories.tracks;
+    _copies = tracks is ObservedTrackHashRepository
+        ? AndroidExactCopies(
+            tracks: tracks,
+            hashes: tracks as ObservedTrackHashRepository,
+            probe: AndroidSourceFingerprintProbe())
+        : null;
     _trackEditor = AndroidTrackEditor(
         tracks: widget.dependencies.repositories.tracks,
         artwork: widget.dependencies.customArtwork);
@@ -127,15 +138,19 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
     // start before awaiting SQLite writes, then drain them before closing DB.
     final appearanceClosing = _appearance.close();
     appearanceClosing.ignore();
+    final copiesClosing = _copies?.close();
+    copiesClosing?.ignore();
     unawaited(finishCleanup([
       _importer.close,
       _downloadStorage.close,
       _bookmarks.close,
       _mediaCheck.close,
+      () async => await copiesClosing,
       () async => _importer.dispose(),
       () async => _bookmarks.dispose(),
       () async => _downloadStorage.dispose(),
       () async => _mediaCheck.dispose(),
+      () async => _copies?.dispose(),
       () => appearanceClosing,
       () async => _appearance.dispose(),
       widget.dependencies.dispose,
@@ -164,6 +179,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
                     : appearanceDuration(_appearance.value.motion),
             home: AndroidLibraryScreen(
                 appearance: _appearance,
+                copies: _copies,
                 importer: _importer,
                 tracks: _tracks,
                 libraryVariants: widget.dependencies.libraryVariants,
@@ -219,6 +235,8 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.sourceSettings,
       this.stop,
       this.appearance,
+      this.copies,
+      this.startOnWave = true,
       this.libraryVariants,
       this.feedbackRepository,
       this.playlists,
@@ -226,6 +244,8 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.queue,
       this.compareAudio});
   final AppearanceController? appearance;
+  final AndroidExactCopies? copies;
+  final bool startOnWave;
   final AndroidImportController importer;
   final Stream<List<Track>> tracks;
   final PlayerService player;
@@ -260,8 +280,12 @@ enum _FeedbackFilter {
 
 final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   final _search = TextEditingController();
-  final _visited = {_AndroidTab.library};
-  _AndroidTab _tab = _AndroidTab.library;
+  late final _AndroidTab _homeTab;
+  late final Set<_AndroidTab> _visited;
+  late _AndroidTab _tab;
+  bool _showCopies = false;
+  bool _openingNowPlaying = false;
+  double _miniDrag = 0;
   String _query = '';
   String? _dismissedImportMessage;
   LibraryTrackSortOption _sort = LibraryTrackSortOption.title;
@@ -280,12 +304,21 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     _FeedbackFilter,
     Map<int, TrackFeedback>?,
     GenreFilter,
+    bool,
   )? _viewInput;
   LibraryTrackView? _cachedView;
 
   @override
   void initState() {
     super.initState();
+    _homeTab =
+        widget.startOnWave && widget.queue != null && widget.playlists != null
+            ? _AndroidTab.wave
+            : _AndroidTab.library;
+    _tab = _homeTab;
+    _visited = {_tab};
+    _showCopies = widget.copies?.showCopies ?? false;
+    widget.copies?.addListener(_onCopiesChanged);
     _variantEvidenceStream = widget.libraryVariants?.watchEvidence();
     widget.queue?.genres.addListener(_onGenresChanged);
   }
@@ -293,6 +326,11 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   @override
   void didUpdateWidget(AndroidLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.copies, widget.copies)) {
+      oldWidget.copies?.removeListener(_onCopiesChanged);
+      widget.copies?.addListener(_onCopiesChanged);
+      _showCopies = widget.copies?.showCopies ?? false;
+    }
     if (!identical(oldWidget.player, widget.player)) {
       _playingTracks = widget.player.stateStream
           .map((state) => state.currentTrack)
@@ -346,6 +384,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       _filter,
       filter == null ? null : feedback,
       genres,
+      _showCopies,
     );
     if (input == _viewInput) return _cachedView!;
     final view = buildLibraryTrackView(
@@ -354,6 +393,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
             : tracks.where((track) => feedback[track.id] == filter),
         searchQuery: _query,
         showMissingTracks: false,
+        showExactCopies: _showCopies,
         sortOption: _sort,
         evidence: evidence,
         genreFilter: genres);
@@ -372,13 +412,15 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   Future<List<Track>> _libraryGenreTracks() async {
     final input = _viewInput;
     if (input == null) return const [];
-    final (tracks, evidence, query, sort, filter, feedback, _) = input;
+    final (tracks, evidence, query, sort, filter, feedback, _, showCopies) =
+        input;
     return buildLibraryTrackView(
       tracks: filter.feedback == null
           ? tracks
           : tracks.where((track) => feedback?[track.id] == filter.feedback),
       searchQuery: query,
       showMissingTracks: false,
+      showExactCopies: showCopies,
       sortOption: sort,
       evidence: evidence,
     ).tracks;
@@ -386,9 +428,15 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
 
   @override
   void dispose() {
+    widget.copies?.removeListener(_onCopiesChanged);
     widget.queue?.genres.removeListener(_onGenresChanged);
     _search.dispose();
     super.dispose();
+  }
+
+  void _onCopiesChanged() {
+    final show = widget.copies?.showCopies ?? false;
+    if (mounted && show != _showCopies) setState(() => _showCopies = show);
   }
 
   void _clearSearch() {
@@ -466,20 +514,31 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       message: 'Открыть полный плеер',
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        onTap: () => Navigator.of(context).push(appearanceRoute<void>(
-            context,
-            (_) => AndroidNowPlayingScreen(
-                player: widget.player,
-                queue: queue,
-                playlists: widget.playlists,
-                editor: widget.trackEditor,
-                stop: widget.stop))),
+        onTap: _openNowPlaying,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
           child: summary,
         ),
       ),
     );
+  }
+
+  Future<void> _openNowPlaying() async {
+    final queue = widget.queue;
+    if (queue == null || _openingNowPlaying || !mounted) return;
+    _openingNowPlaying = true;
+    try {
+      await Navigator.of(context).push(appearanceRoute<void>(
+          context,
+          (_) => AndroidNowPlayingScreen(
+              player: widget.player,
+              queue: queue,
+              playlists: widget.playlists,
+              editor: widget.trackEditor,
+              stop: widget.stop)));
+    } finally {
+      _openingNowPlaying = false;
+    }
   }
 
   List<Widget> _playbackButtons(PlayerState state) => [
@@ -512,6 +571,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   void _openSettings() {
     final player = widget.player;
     final queue = widget.queue;
+    final copies = widget.copies;
     Navigator.of(context).push(appearanceRoute<void>(
         context,
         (_) => AndroidSettingsScreen(
@@ -520,6 +580,10 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                   unawaited(_command(widget.importer.refreshSavedFolders)),
               sourceSettings: widget.sourceSettings,
               appearance: widget.appearance,
+              copiesScreen: copies == null
+                  ? null
+                  : (_) => AndroidExactCopiesScreen(
+                      copies: copies, importer: widget.importer),
               queueScreen: queue == null
                   ? null
                   : (_) => AndroidQueueScreen(queue: queue),
@@ -600,9 +664,9 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     );
     final hasTabs = queue != null && playlists != null;
     return PopScope(
-      canPop: !hasTabs || _tab == _AndroidTab.library,
+      canPop: !hasTabs || _tab == _homeTab,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && hasTabs) _selectTab(_AndroidTab.library);
+        if (!didPop && hasTabs) _selectTab(_homeTab);
       },
       child: Scaffold(
         body: hasTabs
@@ -619,6 +683,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                             playlists: playlists,
                             editor: widget.trackEditor,
                             stop: widget.stop,
+                            onSettings: _openSettings,
                             embedded: true,
                           )),
                   _tabBody(
@@ -1047,41 +1112,63 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
             builder: (context, track) => Material(
               key: const ValueKey('android-mini-player'),
               color: colors.surfaceContainer,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(children: [
-                      Expanded(child: _nowPlayingSummary(track)),
-                      ..._playbackButtons(state),
-                    ]),
-                    if (state.status == PlayerPlaybackStatus.loading)
-                      const LinearProgressIndicator(minHeight: 2),
-                    if (state.hasError)
-                      const Text('Не удалось открыть трек.',
-                          maxLines: 2, overflow: TextOverflow.ellipsis),
-                    Row(children: [
-                      Expanded(
-                        child: SliderTheme(
-                          data:
-                              SliderTheme.of(context).copyWith(trackHeight: 2),
-                          child: AndroidPlaybackProgress(
-                            key: const ValueKey('android-mini-player-progress'),
-                            player: widget.player,
-                            state: state,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                excludeFromSemantics: true,
+                onVerticalDragStart:
+                    widget.queue == null ? null : (_) => _miniDrag = 0,
+                onVerticalDragUpdate: widget.queue == null
+                    ? null
+                    : (details) => _miniDrag += details.primaryDelta ?? 0,
+                onVerticalDragCancel: () => _miniDrag = 0,
+                onVerticalDragEnd: widget.queue == null
+                    ? null
+                    : (details) {
+                        final offset = _miniDrag;
+                        _miniDrag = 0;
+                        if (offset <= -40 ||
+                            (offset <= -16 &&
+                                (details.primaryVelocity ?? 0) < -360)) {
+                          unawaited(_openNowPlaying());
+                        }
+                      },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(children: [
+                        Expanded(child: _nowPlayingSummary(track)),
+                        ..._playbackButtons(state),
+                      ]),
+                      if (state.status == PlayerPlaybackStatus.loading)
+                        const LinearProgressIndicator(minHeight: 2),
+                      if (state.hasError)
+                        const Text('Не удалось открыть трек.',
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
+                      Row(children: [
+                        Expanded(
+                          child: SliderTheme(
+                            data: SliderTheme.of(context)
+                                .copyWith(trackHeight: 2),
+                            child: AndroidPlaybackProgress(
+                              key: const ValueKey(
+                                  'android-mini-player-progress'),
+                              player: widget.player,
+                              state: state,
+                            ),
                           ),
                         ),
-                      ),
-                      if (widget.queue != null)
-                        IconButton(
-                          tooltip: 'Открыть очередь',
-                          icon: const Icon(Icons.queue_music_rounded),
-                          onPressed: _openQueue,
-                        ),
-                      _nowPlayingFeedback(track),
-                    ]),
-                  ],
+                        if (widget.queue != null)
+                          IconButton(
+                            tooltip: 'Открыть очередь',
+                            icon: const Icon(Icons.queue_music_rounded),
+                            onPressed: _openQueue,
+                          ),
+                        _nowPlayingFeedback(track),
+                      ]),
+                    ],
+                  ),
                 ),
               ),
             ),

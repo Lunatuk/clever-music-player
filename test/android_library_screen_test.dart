@@ -144,17 +144,20 @@ void main() {
         of: find.byType(AndroidWaveScreen),
         matching: find.text(first.displayTitle));
     expect(waveTrack, findsOneWidget);
-    await tester.tap(find.byTooltip('Следующий трек'));
+    Finder transport(String label) => find.descendant(
+        of: find.byKey(const ValueKey('android-wave-controls')),
+        matching: find.byTooltip(label));
+    await tester.tap(transport('Следующий трек'));
     await tester.pumpAndSettle();
     final second = f.player.currentTrack!;
     expect(second.id, isNot(first.id));
-    await tester.tap(find.byTooltip('Предыдущий трек'));
+    await tester.tap(transport('Предыдущий трек'));
     await tester.pumpAndSettle();
     expect(f.player.currentTrack?.id, first.id);
-    await tester.tap(find.text('Пауза'));
+    await tester.tap(transport('Пауза'));
     await tester.pumpAndSettle();
     expect(f.player.isPlaying, isFalse);
-    await tester.tap(find.text('Продолжить волну'));
+    await tester.tap(transport('Продолжить волну'));
     await tester.pumpAndSettle();
     expect(f.player.currentTrack?.id, first.id);
     expect(f.player.isPlaying, isTrue);
@@ -266,6 +269,49 @@ void main() {
     expect(tester.state<ScrollableState>(scroll).position.pixels, offset);
     expect(tester.getBottomLeft(find.byType(NavigationBar)).dy,
         lessThanOrEqualTo(696));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'Wave is the start tab and an upward mini-player swipe opens playback',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 790);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    final tracks = await f.seedTracks(['Первый трек', 'Второй трек']);
+    await tester.pumpWidget(f.app(
+        library: tracks,
+        queue: queue,
+        showManagement: true,
+        startOnWave: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidWaveScreen), findsOneWidget);
+    expect(f.player.isPlaying, isFalse);
+    await tester.tap(find.text('Запустить волну'));
+    await tester.pumpAndSettle();
+    expect(f.player.isPlaying, isTrue);
+    final mini = find.byKey(const ValueKey('android-mini-player'));
+    final progress = find.byKey(const ValueKey('android-mini-player-progress'));
+    await tester.drag(progress, const Offset(45, 0));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidNowPlayingScreen), findsNothing);
+    expect(f.engine.seekPositions, isNotEmpty);
+    await tester.dragFrom(
+        tester.getTopLeft(mini) + const Offset(90, 20), const Offset(0, -84));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
+    expect(f.engine.playCalls, 1);
+    await tester.tap(find.byTooltip('Свернуть плеер'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidWaveScreen), findsOneWidget);
+    expect(f.player.isPlaying, isTrue);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
@@ -1161,17 +1207,20 @@ final class _Fixture {
           AndroidTrackEditor? trackEditor,
           bool showManagement = false,
           bool showComparison = false,
+          bool startOnWave = false,
           double? keyboard}) =>
       MaterialApp(
         theme: ThemeData(useMaterial3: true, brightness: Brightness.dark),
         builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
+                disableAnimations: true,
                 textScaler: TextScaler.linear(textScale),
                 viewInsets: keyboard == null
                     ? null
                     : EdgeInsets.only(bottom: keyboard)),
             child: child!),
         home: AndroidLibraryScreen(
+            startOnWave: startOnWave,
             importer: importer,
             tracks: stream ?? Stream.value(library ?? [track]),
             libraryVariants: variants,

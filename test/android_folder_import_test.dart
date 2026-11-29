@@ -403,8 +403,8 @@ final class _DelayedImports implements TrackImportRepository {
   int calls = 0;
   @override
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
-      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-          const {}}) {
+      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities = const {},
+      Set<String> unchangedDocuments = const {}}) {
     calls++;
     entered.complete();
     return committed.future;

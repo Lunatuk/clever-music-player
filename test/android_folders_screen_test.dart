@@ -192,8 +192,8 @@ final class _Imports implements TrackImportRepository {
   final saved = <String, Track>{};
   @override
   Future<List<int>> upsertScannedTracks(List<Track> tracks,
-      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities =
-          const {}}) async {
+      {Map<String, ExternalTrackIdentity?> embeddedYandexIdentities = const {},
+      Set<String> unchangedDocuments = const {}}) async {
     for (final track in tracks) {
       saved[track.filePath] = track;
     }
