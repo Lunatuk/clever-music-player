@@ -35,6 +35,7 @@ final class AndroidWaveScreen extends StatefulWidget {
     required this.playlists,
     this.editor,
     this.stop,
+    this.embedded = false,
   });
 
   final PlayerService player;
@@ -42,6 +43,7 @@ final class AndroidWaveScreen extends StatefulWidget {
   final PlaylistRepository playlists;
   final AndroidTrackEditor? editor;
   final Future<void> Function()? stop;
+  final bool embedded;
 
   @override
   State<AndroidWaveScreen> createState() => _AndroidWaveScreenState();
@@ -84,9 +86,13 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Волна')),
+        appBar: AppBar(
+          automaticallyImplyLeading: !widget.embedded,
+          title: const Text('Волна'),
+        ),
         body: SafeArea(
           top: false,
+          bottom: !widget.embedded,
           child: StreamBuilder<QueueState>(
             stream: widget.queue.stateStream,
             initialData: widget.queue.state,
@@ -124,7 +130,21 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (waveTrack == null)
-                Text('Подбор из локальной медиатеки', style: text.titleLarge)
+                Card(
+                  margin: EdgeInsets.zero,
+                  color: Theme.of(context).colorScheme.surfaceContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(children: [
+                      Icon(Icons.graphic_eq_rounded,
+                          color: Theme.of(context).colorScheme.primary),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Text('Подбор из локальной медиатеки',
+                              style: text.titleMedium)),
+                    ]),
+                  ),
+                )
               else
                 AndroidTrackDetails(
                     track: waveTrack,
@@ -164,7 +184,7 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  if (waveTrack != null)
+                  if (waveTrack != null && !widget.embedded)
                     IconButton(
                         tooltip: 'Предыдущий трек',
                         onPressed:
@@ -177,7 +197,7 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
                         : Icons.play_arrow_rounded),
                     label: Text(label),
                   ),
-                  if (waveTrack != null)
+                  if (waveTrack != null && !widget.embedded)
                     IconButton(
                         tooltip: 'Следующий трек',
                         onPressed: busy || !state.canAdvance

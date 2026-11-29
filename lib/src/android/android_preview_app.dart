@@ -6,13 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../app/app_dependencies.dart';
 import '../appearance/appearance_controller.dart';
-import '../appearance/appearance_settings_screen.dart';
 import '../appearance/appearance_theme.dart';
 import '../core/async_lifecycle.dart';
 import '../diagnostics/diagnostics_service.dart';
-import '../ui/app_version_info.dart';
 import '../ui/library/audio_comparison_dialog.dart';
 import '../ui/library/track_variants_dialog.dart';
+import '../ui/track_display_helpers.dart';
 import '../ui/track_metadata_subtitle.dart';
 import '../domain/models/track.dart';
 import '../domain/models/track_user_state.dart';
@@ -26,10 +25,10 @@ import '../domain/models/genre_filter.dart';
 import '../ui/genre_filter_button.dart';
 import '../library/library_track_variants.dart';
 import '../player/player_service.dart';
+import '../player/playback_transitions.dart';
 import '../player/player_state.dart';
 import '../queue/playback_queue_service.dart';
 import '../queue/queue_state.dart';
-import '../ui/design_preview/design_preview_screen.dart';
 import 'android_import_controller.dart';
 import 'android_import_metadata_cache.dart';
 import 'android_download_storage_controller.dart';
@@ -37,19 +36,18 @@ import 'android_media_check_controller.dart';
 import 'audio_documents.dart';
 import 'android_media_controls.dart';
 import 'android_folder_bookmarks.dart';
-import 'android_folders_screen.dart';
 import 'android_now_playing_screen.dart';
 import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
+import 'android_settings_screen.dart';
 import 'android_track_actions.dart';
 import 'android_track_editor.dart';
 import 'android_wave_screen.dart';
 import 'drift_android_folder_library.dart';
 import 'android_yandex_settings_screen.dart';
 
-/// A small Android prototype using the same database, player and queue.
-/// The Android application ID isolates its sandbox from the future release.
+/// Android entry point for the shared library, player and queue.
 final class AndroidPreviewApp extends StatefulWidget {
   const AndroidPreviewApp(
       {super.key, required this.dependencies, this.bookmarks});
@@ -152,7 +150,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   Widget build(BuildContext context) => ListenableBuilder(
       listenable: _appearance,
       builder: (context, _) => MaterialApp(
-            title: 'Clever Music Preview',
+            title: 'Clever Music Player',
             debugShowCheckedModeBanner: false,
             themeMode: appearanceThemeMode(_appearance.value.mode),
             theme: createAppearanceTheme(_appearance.value, Brightness.light),
@@ -246,6 +244,10 @@ final class AndroidLibraryScreen extends StatefulWidget {
   State<AndroidLibraryScreen> createState() => _AndroidLibraryScreenState();
 }
 
+enum _AndroidTab { library, wave, playlists }
+
+enum _ImportAction { files, folder }
+
 enum _FeedbackFilter {
   all('Все треки', null),
   favorites('Избранное', TrackFeedback.like),
@@ -258,9 +260,14 @@ enum _FeedbackFilter {
 
 final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   final _search = TextEditingController();
+  final _visited = {_AndroidTab.library};
+  _AndroidTab _tab = _AndroidTab.library;
   String _query = '';
+  String? _dismissedImportMessage;
   LibraryTrackSortOption _sort = LibraryTrackSortOption.title;
   _FeedbackFilter _filter = _FeedbackFilter.all;
+  late Stream<Track?> _playingTracks =
+      widget.player.stateStream.map((state) => state.currentTrack).distinct();
   Stream<LibraryVariantEvidence>? _variantEvidenceStream;
   Stream<Map<int, TrackFeedback>>? _feedbackStream;
   List<Track>? _feedbackTracks;
@@ -286,6 +293,11 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   @override
   void didUpdateWidget(AndroidLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.player, widget.player)) {
+      _playingTracks = widget.player.stateStream
+          .map((state) => state.currentTrack)
+          .distinct();
+    }
     if (!identical(oldWidget.queue, widget.queue)) {
       oldWidget.queue?.genres.removeListener(_onGenresChanged);
       widget.queue?.genres.addListener(_onGenresChanged);
@@ -426,13 +438,27 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   }
 
   Widget _nowPlayingSummary(Track track) {
-    final title =
-        Text(track.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final theme = Theme.of(context);
     final summary = Row(children: [
-      _Cover(track: track, size: 40),
-      const SizedBox(width: 12),
-      Expanded(child: title),
-      if (widget.queue != null) const Icon(Icons.expand_less_rounded, size: 20),
+      _Cover(track: track, size: 44),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(track.displayTitle,
+                style: theme.textTheme.titleSmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
+            Text(artistLabel(track),
+                style: theme.textTheme.labelSmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
+          ],
+        ),
+      ),
     ]);
     final queue = widget.queue;
     if (queue == null) return summary;
@@ -474,476 +500,593 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
             icon: const Icon(Icons.skip_next_rounded)),
       ];
 
-  Widget _libraryNavigation() {
-    final queue = widget.queue!;
-    final playlists = widget.playlists!;
-    Widget button(String title, WidgetBuilder builder) => Expanded(
-          child: TextButton(
-            style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4)),
-            onPressed: () => Navigator.of(context)
-                .push(appearanceRoute<void>(context, builder)),
-            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+  void _selectTab(_AndroidTab tab) {
+    if (_tab == tab) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _visited.add(tab);
+      _tab = tab;
+    });
+  }
+
+  void _openSettings() {
+    final player = widget.player;
+    final queue = widget.queue;
+    Navigator.of(context).push(appearanceRoute<void>(
+        context,
+        (_) => AndroidSettingsScreen(
+              importer: widget.importer,
+              refreshLibrary: () =>
+                  unawaited(_command(widget.importer.refreshSavedFolders)),
+              sourceSettings: widget.sourceSettings,
+              appearance: widget.appearance,
+              queueScreen: queue == null
+                  ? null
+                  : (_) => AndroidQueueScreen(queue: queue),
+              playback: player is PlaybackTransitions
+                  ? player as PlaybackTransitions
+                  : null,
+            )));
+  }
+
+  void _openQueue() {
+    final queue = widget.queue;
+    if (queue == null) return;
+    Navigator.of(context).push(appearanceRoute<void>(
+        context, (_) => AndroidQueueScreen(queue: queue)));
+  }
+
+  PreferredSizeWidget _libraryHeader() => AppBar(
+        automaticallyImplyLeading: false,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text('Моя музыка'),
+        ),
+        actions: [
+          ListenableBuilder(
+            listenable: widget.importer,
+            builder: (context, _) {
+              final importer = widget.importer;
+              if (!importer.supportsFolders) {
+                return IconButton(
+                  tooltip: 'Добавить музыку',
+                  onPressed: importer.busy
+                      ? null
+                      : () => _command(importer.importSelection),
+                  icon: const Icon(Icons.add_rounded),
+                );
+              }
+              return PopupMenuButton<_ImportAction>(
+                key: const ValueKey('android-library-import'),
+                tooltip: 'Добавить музыку',
+                enabled: !importer.busy,
+                icon: const Icon(Icons.add_rounded),
+                onSelected: (action) => _command(action == _ImportAction.folder
+                    ? importer.importFolder
+                    : importer.importSelection),
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: _ImportAction.folder,
+                    child: Text('Добавить папку'),
+                  ),
+                  PopupMenuItem(
+                    value: _ImportAction.files,
+                    child: Text('Выбрать файлы'),
+                  ),
+                ],
+              );
+            },
           ),
-        );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Row(children: [
-        button(
-            'Волна',
-            (_) => AndroidWaveScreen(
-                player: widget.player,
-                queue: queue,
-                playlists: playlists,
-                editor: widget.trackEditor,
-                stop: widget.stop)),
-        button(
-            'Плейлисты',
-            (_) => AndroidPlaylistsScreen(
-                repository: playlists,
-                queue: queue,
-                editor: widget.trackEditor)),
-        button('Очередь', (_) => AndroidQueueScreen(queue: queue)),
-      ]),
+          IconButton(
+            tooltip: 'Настройки',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettings,
+          ),
+        ],
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final short = MediaQuery.sizeOf(context).height < 500;
+    final queue = widget.queue;
+    final playlists = widget.playlists;
+    final library = Scaffold(
+      resizeToAvoidBottomInset: false,
+      appBar: _libraryHeader(),
+      body: SafeArea(
+          top: false, bottom: false, child: _libraryContents(keyboard)),
+    );
+    final hasTabs = queue != null && playlists != null;
+    return PopScope(
+      canPop: !hasTabs || _tab == _AndroidTab.library,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && hasTabs) _selectTab(_AndroidTab.library);
+      },
+      child: Scaffold(
+        body: hasTabs
+            ? IndexedStack(
+                index: _tab.index,
+                sizing: StackFit.expand,
+                children: [
+                  _tabBody(_AndroidTab.library, (_) => library),
+                  _tabBody(
+                      _AndroidTab.wave,
+                      (_) => AndroidWaveScreen(
+                            player: widget.player,
+                            queue: queue,
+                            playlists: playlists,
+                            editor: widget.trackEditor,
+                            stop: widget.stop,
+                            embedded: true,
+                          )),
+                  _tabBody(
+                      _AndroidTab.playlists,
+                      (_) => AndroidPlaylistsScreen(
+                            repository: playlists,
+                            queue: queue,
+                            editor: widget.trackEditor,
+                            embedded: true,
+                          )),
+                ],
+              )
+            : library,
+        bottomNavigationBar: keyboard
+            ? null
+            : SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _miniPlayer(),
+                    if (hasTabs)
+                      NavigationBar(
+                        height: short ? 52 : 64,
+                        labelBehavior: short
+                            ? NavigationDestinationLabelBehavior.alwaysHide
+                            : NavigationDestinationLabelBehavior.alwaysShow,
+                        animationDuration:
+                            AppearanceTokens.of(context).duration(context),
+                        selectedIndex: _tab.index,
+                        onDestinationSelected: (index) =>
+                            _selectTab(_AndroidTab.values[index]),
+                        destinations: const [
+                          NavigationDestination(
+                            icon: Icon(Icons.library_music_outlined),
+                            selectedIcon: Icon(Icons.library_music_rounded),
+                            label: 'Медиатека',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.graphic_eq_outlined),
+                            selectedIcon: Icon(Icons.graphic_eq_rounded),
+                            label: 'Волна',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.queue_music_outlined),
+                            selectedIcon: Icon(Icons.queue_music_rounded),
+                            label: 'Плейлисты',
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+      ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Моя музыка'), actions: [
-          if (widget.appearance != null)
-            IconButton(
-                tooltip: 'Внешний вид',
-                icon: const Icon(Icons.palette_outlined),
-                onPressed: () => Navigator.of(context).push(appearanceRoute(
-                    context,
-                    (_) => AppearanceSettingsScreen(
-                        controller: widget.appearance!)))),
-          if (widget.sourceSettings != null)
-            IconButton(
-                tooltip: 'Яндекс Музыка',
-                icon: const Icon(Icons.cloud_sync_outlined),
-                onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(builder: widget.sourceSettings!))),
-          IconButton(
-              tooltip: 'О версии',
-              icon: const Icon(Icons.info_outline_rounded),
-              onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (dialogContext) => AlertDialog(
-                        title: const Text('Clever Music Preview'),
-                        content: const SingleChildScrollView(
-                            child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            AppVersionInfo(),
-                            SizedBox(height: 16),
-                            Text(
-                                'Android-версия для проверки музыки на телефоне. '
-                                'Можно выбирать отдельные файлы или папку с музыкой и вложенными каталогами. '
-                                'Импорт можно остановить; уже добавленные треки сохранятся.\n\n'
-                                'Сохранённые папки доступны через кнопку папки. '
-                                'Кнопка обновления повторно сканирует сохранённые папки без нового выбора.\n\n'
-                                'Музыка продолжает играть при блокировке экрана. '
-                                'Управление доступно в уведомлении и на экране блокировки.\n\n'
-                                'После прерывания или отключения наушников музыка ставится на паузу. '
-                                'Нажми Play, чтобы продолжить.'),
-                          ],
-                        )),
-                        actions: [
-                          TextButton(
-                              onPressed: () {
-                                Navigator.of(dialogContext).pop();
-                                Navigator.of(context).push(
-                                    appearanceRoute<void>(
-                                        context,
-                                        (_) => DesignPreviewScreen(
-                                            appearance: widget.appearance)));
-                              },
-                              child: const Text('Варианты дизайна')),
-                          TextButton(
-                              onPressed: () =>
-                                  Navigator.of(dialogContext).pop(),
-                              child: const Text('Понятно'))
-                        ],
-                      ))),
-          ListenableBuilder(
-              listenable: widget.importer,
-              builder: (context, _) =>
-                  Row(mainAxisSize: MainAxisSize.min, children: [
-                    if (widget.importer.bookmarks != null)
-                      IconButton(
-                          tooltip: 'Папки библиотеки',
-                          onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                  builder: (_) => AndroidFoldersScreen(
-                                      bookmarks: widget.importer.bookmarks!,
-                                      importer: widget.importer))),
-                          icon: const Icon(Icons.folder_open_outlined)),
-                    if (widget.importer.supportsFolders &&
-                        widget.importer.bookmarks == null)
-                      IconButton(
-                          tooltip: 'Добавить папку',
-                          onPressed: widget.importer.busy
-                              ? null
-                              : () => _command(widget.importer.importFolder),
-                          icon: const Icon(Icons.create_new_folder_outlined)),
-                    IconButton(
-                        tooltip: 'Добавить музыку',
-                        onPressed: widget.importer.busy
-                            ? null
-                            : () => _command(widget.importer.importSelection),
-                        icon: const Icon(Icons.add_rounded)),
-                  ])),
-          if (widget.importer.bookmarks != null)
-            ListenableBuilder(
-                listenable: Listenable.merge(
-                    [widget.importer, widget.importer.bookmarks!]),
-                builder: (context, _) => IconButton(
-                    tooltip: 'Обновить библиотеку',
-                    onPressed: widget.importer.busy ||
-                            !widget.importer.bookmarks!.loaded ||
-                            widget.importer.bookmarks!.folders.isEmpty
-                        ? null
-                        : () => _command(widget.importer.refreshSavedFolders),
-                    icon: const Icon(Icons.sync_rounded))),
-        ]),
-        body: SafeArea(
-            top: false,
-            child: Column(children: [
-              if (widget.playlists != null &&
-                  widget.queue != null &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0)
-                _libraryNavigation(),
-              Padding(
-                  padding: EdgeInsets.fromLTRB(
-                      16,
-                      MediaQuery.sizeOf(context).height < 500 ? 0 : 8,
-                      8,
-                      MediaQuery.sizeOf(context).height < 500 ? 0 : 8),
-                  child: Row(children: [
-                    Expanded(
-                        child: TextField(
-                            key: const ValueKey('android-library-search'),
-                            controller: _search,
-                            textInputAction: TextInputAction.search,
-                            onSubmitted: (_) =>
-                                FocusScope.of(context).unfocus(),
-                            onChanged: (value) =>
-                                setState(() => _query = value),
-                            decoration: InputDecoration(
-                                labelText: 'Поиск в музыке',
-                                hintText: 'Название, исполнитель, альбом',
-                                prefixIcon: const Icon(Icons.search_rounded),
-                                suffixIcon: _query.isEmpty
-                                    ? null
-                                    : IconButton(
-                                        tooltip: 'Очистить поиск',
-                                        onPressed: _clearSearch,
-                                        icon:
-                                            const Icon(Icons.close_rounded))))),
-                    PopupMenuButton<LibraryTrackSortOption>(
-                        key: const ValueKey('android-library-sort'),
-                        tooltip: 'Сортировка треков',
-                        initialValue: _sort,
-                        onSelected: (value) => setState(() => _sort = value),
-                        icon: const Icon(Icons.sort_rounded),
-                        itemBuilder: (_) => [
-                              for (final option in const [
-                                LibraryTrackSortOption.title,
-                                LibraryTrackSortOption.artist,
-                                LibraryTrackSortOption.album,
-                                LibraryTrackSortOption.recentlyAdded,
-                                LibraryTrackSortOption
-                                    .metadataCompletenessLowFirst,
-                              ])
-                                CheckedPopupMenuItem(
-                                    value: option,
-                                    checked: _sort == option,
-                                    child: Text(option.label)),
-                            ]),
-                    if (widget.queue case final queue?)
-                      GenreFilterButton(
-                        preferences: queue.genres,
-                        scope: GenreScope.library,
-                        loadTracks: _libraryGenreTracks,
-                        compact: true,
-                      ),
-                    if (widget.compareAudio != null)
-                      IconButton(
-                        tooltip: 'Сравнить аудио',
-                        onPressed: () => _command(() => widget.compareAudio!(
-                            context,
-                            _query,
-                            _viewInput?.$2 ?? const LibraryVariantEvidence())),
-                        icon: const Icon(Icons.compare_arrows),
-                      ),
-                  ])),
-              if (widget.feedbackRepository != null &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(children: [
-                    for (final filter in _FeedbackFilter.values)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(filter.label),
-                          selected: filter == _filter,
-                          onSelected: (_) => setState(() => _filter = filter),
+  Widget _tabBody(_AndroidTab tab, WidgetBuilder buildPage) {
+    if (!_visited.contains(tab)) return const SizedBox.shrink();
+    return TickerMode(
+      enabled: _tab == tab,
+      child: ExcludeFocus(excluding: _tab != tab, child: buildPage(context)),
+    );
+  }
+
+  Widget _libraryControls(bool keyboard) {
+    final search = TextField(
+      key: const ValueKey('android-library-search'),
+      controller: _search,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (_) => FocusScope.of(context).unfocus(),
+      onChanged: (value) => setState(() => _query = value),
+      decoration: InputDecoration(
+        labelText: 'Поиск',
+        hintText: 'Трек, исполнитель, альбом',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Очистить поиск',
+                onPressed: _clearSearch,
+                icon: const Icon(Icons.close_rounded),
+              ),
+      ),
+    );
+    final actions = <Widget>[
+      PopupMenuButton<LibraryTrackSortOption>(
+          key: const ValueKey('android-library-sort'),
+          tooltip: 'Сортировка треков',
+          initialValue: _sort,
+          onSelected: (value) => setState(() => _sort = value),
+          icon: const Icon(Icons.sort_rounded),
+          itemBuilder: (_) => [
+                for (final option in const [
+                  LibraryTrackSortOption.title,
+                  LibraryTrackSortOption.artist,
+                  LibraryTrackSortOption.album,
+                  LibraryTrackSortOption.recentlyAdded,
+                  LibraryTrackSortOption.metadataCompletenessLowFirst,
+                ])
+                  CheckedPopupMenuItem(
+                      value: option,
+                      checked: _sort == option,
+                      child: Text(option.label)),
+              ]),
+      if (widget.queue case final queue?)
+        GenreFilterButton(
+          preferences: queue.genres,
+          scope: GenreScope.library,
+          loadTracks: _libraryGenreTracks,
+          compact: true,
+        ),
+      if (widget.compareAudio != null)
+        IconButton(
+          tooltip: 'Сравнить аудио',
+          onPressed: () => _command(() => widget.compareAudio!(context, _query,
+              _viewInput?.$2 ?? const LibraryVariantEvidence())),
+          icon: const Icon(Icons.compare_arrows),
+        ),
+    ];
+    final hasFeedback = widget.feedbackRepository != null;
+    final short = MediaQuery.sizeOf(context).height < 500;
+    return LayoutBuilder(builder: (context, constraints) {
+      final stacked = constraints.maxWidth < 430 && _largeText(context);
+      final tools = Column(
+        children: [
+          Row(children: [
+            Expanded(child: search),
+            if (!keyboard && !stacked) ...actions,
+          ]),
+          if (!keyboard && stacked)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (hasFeedback)
+                  Expanded(
+                    child: PopupMenuButton<_FeedbackFilter>(
+                      tooltip: 'Фильтр по оценкам',
+                      initialValue: _filter,
+                      onSelected: (value) => setState(() => _filter = value),
+                      itemBuilder: (_) => [
+                        for (final filter in _FeedbackFilter.values)
+                          CheckedPopupMenuItem(
+                            value: filter,
+                            checked: filter == _filter,
+                            child: Text(filter.label),
+                          ),
+                      ],
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(_filter.label,
+                                style: Theme.of(context).textTheme.labelLarge),
+                          ),
                         ),
                       ),
-                  ]),
-                ),
-              ListenableBuilder(
-                  listenable: widget.importer,
-                  builder: (context, _) {
-                    final importer = widget.importer;
-                    return Column(mainAxisSize: MainAxisSize.min, children: [
-                      if (importer.busy)
-                        LinearProgressIndicator(
-                            value: importer.folderImport || importer.total == 0
-                                ? null
-                                : importer.processed / importer.total),
-                      if (importer.busy)
-                        Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: Wrap(
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 12,
+                    ),
+                  ),
+                ...actions,
+              ],
+            ),
+        ],
+      );
+      return Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, short ? 0 : 8, 8, short ? 0 : 8),
+            child: tools,
+          ),
+          if (hasFeedback && !keyboard && !stacked)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                for (final filter in _FeedbackFilter.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(filter.label),
+                      selected: filter == _filter,
+                      onSelected: (_) => setState(() => _filter = filter),
+                    ),
+                  ),
+              ]),
+            ),
+        ],
+      );
+    });
+  }
+
+  bool _largeText(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(16) >= 24;
+
+  Widget _libraryContents(bool keyboard) => Column(children: [
+        _libraryControls(keyboard),
+        if (!keyboard)
+          ListenableBuilder(
+              listenable: widget.importer,
+              builder: (context, _) {
+                final importer = widget.importer;
+                final message = importer.message;
+                if (importer.busy) _dismissedImportMessage = null;
+                return Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (importer.busy)
+                    LinearProgressIndicator(
+                        value: importer.folderImport || importer.total == 0
+                            ? null
+                            : importer.processed / importer.total),
+                  if (importer.busy)
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 12,
+                            children: [
+                              Text(
+                                  importer.cancelling
+                                      ? 'Остановка импорта…'
+                                      : importer.folderImport
+                                          ? 'Найдено: ${importer.total} · Обработано: ${importer.processed}'
+                                          : 'Обработано: ${importer.processed} / ${importer.total}',
+                                  style: Theme.of(context).textTheme.bodySmall),
+                              TextButton(
+                                  onPressed: importer.canCancel
+                                      ? () => _command(importer.cancel)
+                                      : null,
+                                  child: const Text('Остановить импорт')),
+                            ])),
+                  if (message != null && message != _dismissedImportMessage)
+                    Padding(
+                        padding: const EdgeInsets.only(left: 16, right: 8),
+                        child: Row(children: [
+                          Expanded(
+                              child: Text(message,
+                                  style:
+                                      Theme.of(context).textTheme.bodySmall)),
+                          if (!importer.busy)
+                            IconButton(
+                              tooltip: 'Скрыть результат обновления',
+                              onPressed: () => setState(
+                                  () => _dismissedImportMessage = message),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                        ])),
+                ]);
+              }),
+        Expanded(
+            child: StreamBuilder<List<Track>>(
+                stream: widget.tracks,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const Center(
+                        child: Text('Не удалось открыть библиотеку.'));
+                  }
+                  if (!snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  final all = snapshot.data!;
+                  if (all.isEmpty) {
+                    _viewInput = null;
+                    _cachedView = null;
+                    return Center(
+                        child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(28),
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                      importer.cancelling
-                                          ? 'Остановка импорта…'
-                                          : importer.folderImport
-                                              ? 'Найдено: ${importer.total} · Обработано: ${importer.processed}'
-                                              : 'Обработано: ${importer.processed} / ${importer.total}',
+                                  const Icon(Icons.library_music_outlined,
+                                      size: 64),
+                                  const SizedBox(height: 20),
+                                  Text('Музыка с твоего телефона',
                                       style: Theme.of(context)
                                           .textTheme
-                                          .bodySmall),
-                                  TextButton(
-                                      onPressed: importer.canCancel
-                                          ? () => _command(importer.cancel)
-                                          : null,
-                                      child: const Text('Остановить импорт')),
-                                ])),
-                      if (importer.message != null)
-                        Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                            child: Text(importer.message!,
-                                style: Theme.of(context).textTheme.bodySmall)),
-                    ]);
-                  }),
-              Expanded(
-                  child: StreamBuilder<List<Track>>(
-                      stream: widget.tracks,
-                      builder: (context, snapshot) {
-                        if (snapshot.hasError) {
-                          return const Center(
-                              child: Text('Не удалось открыть библиотеку.'));
-                        }
-                        if (!snapshot.hasData) {
-                          return const Center(
-                              child: CircularProgressIndicator());
-                        }
-                        final all = snapshot.data!;
-                        if (all.isEmpty) {
-                          return Center(
-                              child: SingleChildScrollView(
-                                  padding: const EdgeInsets.all(28),
-                                  child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(Icons.library_music_outlined,
-                                            size: 64),
-                                        const SizedBox(height: 20),
-                                        Text('Музыка с твоего телефона',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .titleLarge,
-                                            textAlign: TextAlign.center),
-                                        const SizedBox(height: 12),
-                                        const Text(
-                                            'Добавь папку с музыкой или выбери отдельные файлы через +. Доступ сохранится после перезапуска.',
-                                            textAlign: TextAlign.center),
-                                      ])));
-                        }
-                        return StreamBuilder<LibraryVariantEvidence>(
-                          key: ObjectKey(widget.libraryVariants),
-                          stream: _variantEvidenceStream,
-                          initialData: const LibraryVariantEvidence(),
-                          builder: (context, evidenceSnapshot) => StreamBuilder<
-                                  Map<int, TrackFeedback>>(
-                              stream: _watchFeedback(all),
-                              builder: (context, feedbackSnapshot) {
-                                final feedback = feedbackSnapshot.data ??
-                                    const <int, TrackFeedback>{};
-                                if (_filter != _FeedbackFilter.all &&
-                                    !feedbackSnapshot.hasData) {
-                                  return Center(
-                                      child: feedbackSnapshot.hasError
-                                          ? const Text(
-                                              'Не удалось загрузить оценки треков.')
-                                          : const CircularProgressIndicator());
-                                }
-                                final view = _trackView(
-                                    all,
-                                    evidenceSnapshot.data ??
-                                        const LibraryVariantEvidence(),
-                                    feedback);
-                                final tracks = view.tracks;
-                                if (tracks.isEmpty) {
-                                  return Center(
-                                      child: SingleChildScrollView(
-                                          padding: const EdgeInsets.all(24),
-                                          child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Text(_query.isNotEmpty ||
-                                                        _filter ==
-                                                            _FeedbackFilter.all
-                                                    ? 'Ничего не найдено'
-                                                    : _filter ==
-                                                            _FeedbackFilter
-                                                                .favorites
-                                                        ? 'В избранном пока пусто'
-                                                        : 'Треков с дизлайком пока нет'),
-                                                const SizedBox(height: 8),
-                                                if (_query.isNotEmpty)
-                                                  TextButton(
-                                                      onPressed: _clearSearch,
-                                                      child: const Text(
-                                                          'Сбросить поиск')),
-                                              ])));
-                                }
-                                return ListView.builder(
-                                    key: ValueKey(_filter),
-                                    itemCount: tracks.length,
-                                    // Same ListTile geometry and text scaling as real
-                                    // rows, without reading a prototype cover file.
-                                    prototypeItem: const ListTile(
-                                        leading: SizedBox.square(dimension: 52),
-                                        title: Text(' ', maxLines: 1),
-                                        subtitle: Text(' ', maxLines: 1)),
-                                    itemBuilder: (context, index) {
-                                      final track = tracks[index];
-                                      final group =
-                                          view.versions[track.filePath];
-                                      return ListTile(
-                                          leading: _Cover(track: track),
-                                          title: Text(track.displayTitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis),
-                                          subtitle: Text(
-                                              track.artist ??
-                                                  'Неизвестный исполнитель',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis),
-                                          trailing: Row(
+                                          .titleLarge,
+                                      textAlign: TextAlign.center),
+                                  const SizedBox(height: 12),
+                                  if (widget.importer.supportsFolders)
+                                    OutlinedButton.icon(
+                                      onPressed: widget.importer.busy
+                                          ? null
+                                          : () => _command(
+                                              widget.importer.importFolder),
+                                      icon: const Icon(
+                                          Icons.create_new_folder_outlined),
+                                      label: const Text('Добавить папку'),
+                                    )
+                                  else
+                                    const Text('Файлы добавляются кнопкой +.',
+                                        textAlign: TextAlign.center),
+                                ])));
+                  }
+                  return StreamBuilder<LibraryVariantEvidence>(
+                    key: ObjectKey(widget.libraryVariants),
+                    stream: _variantEvidenceStream,
+                    initialData: const LibraryVariantEvidence(),
+                    builder: (context, evidenceSnapshot) =>
+                        StreamBuilder<Map<int, TrackFeedback>>(
+                            stream: _watchFeedback(all),
+                            builder: (context, feedbackSnapshot) {
+                              final feedback = feedbackSnapshot.data ??
+                                  const <int, TrackFeedback>{};
+                              if (_filter != _FeedbackFilter.all &&
+                                  !feedbackSnapshot.hasData) {
+                                return Center(
+                                    child: feedbackSnapshot.hasError
+                                        ? const Text(
+                                            'Не удалось загрузить оценки треков.')
+                                        : const CircularProgressIndicator());
+                              }
+                              final view = _trackView(
+                                  all,
+                                  evidenceSnapshot.data ??
+                                      const LibraryVariantEvidence(),
+                                  feedback);
+                              final tracks = view.tracks;
+                              if (tracks.isEmpty) {
+                                return Center(
+                                    child: SingleChildScrollView(
+                                        padding: const EdgeInsets.all(24),
+                                        child: Column(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              if (group != null)
-                                                TrackVariantsButton(
-                                                  group: group,
-                                                  onPressed: () => unawaited(
-                                                      showTrackVariantsDialog(
-                                                    context,
-                                                    group: group,
-                                                    repository:
-                                                        widget.libraryVariants!,
-                                                    play: (track) =>
-                                                        widget.playTrack(
-                                                            track,
-                                                            group
-                                                                .withPlaybackVersion(
-                                                                    track,
-                                                                    tracks)),
-                                                  )),
-                                                ),
-                                              Tooltip(
-                                                  message:
-                                                      buildMetadataCompletenessTooltip(
-                                                          track),
-                                                  child: Text(
-                                                      buildMetadataCompletenessLabel(
-                                                          track),
-                                                      style: Theme.of(context)
-                                                          .textTheme
-                                                          .labelSmall)),
-                                              if (widget.queue != null)
-                                                _trackActions(
-                                                    track, feedback[track.id]),
-                                            ],
-                                          ),
-                                          onTap: () => _command(() =>
-                                              widget.playTrack(track, tracks)));
-                                    });
-                              }),
-                        );
-                      })),
-              if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                StreamBuilder<PlayerState>(
-                    stream: widget.player.stateStream,
-                    initialData: widget.player.state,
-                    builder: (context, snapshot) {
-                      final state = snapshot.data ?? widget.player.state;
-                      final track = state.currentTrack;
-                      if (track == null) return const SizedBox.shrink();
-                      final compact = MediaQuery.sizeOf(context).height < 500;
-                      return AndroidTrackDetails(
-                          track: track,
-                          editor: widget.trackEditor,
-                          builder: (context, track) => Material(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainer,
-                              child: Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                                  child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Row(children: [
-                                          Expanded(
-                                              child: _nowPlayingSummary(track)),
-                                          if (compact)
-                                            ..._playbackButtons(state),
-                                          if (state.status ==
-                                              PlayerPlaybackStatus.loading)
-                                            const Padding(
-                                                padding: EdgeInsets.all(8),
-                                                child: SizedBox.square(
-                                                    dimension: 18,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                            strokeWidth: 2))),
-                                        ]),
-                                        if (state.hasError)
-                                          const Text(
-                                              'Не удалось открыть трек. Выберите файл заново через +.',
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis),
-                                        Row(children: [
-                                          Expanded(
-                                              child: AndroidPlaybackProgress(
-                                                  key: const ValueKey(
-                                                      'android-mini-player-progress'),
-                                                  player: widget.player,
-                                                  state: state)),
-                                          _nowPlayingFeedback(track),
-                                        ]),
-                                        if (!compact)
-                                          Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.center,
-                                              children:
-                                                  _playbackButtons(state)),
-                                      ]))));
-                    }),
-            ])),
+                                              Text(_query.isNotEmpty ||
+                                                      _filter ==
+                                                          _FeedbackFilter.all
+                                                  ? 'Ничего не найдено'
+                                                  : _filter ==
+                                                          _FeedbackFilter
+                                                              .favorites
+                                                      ? 'В избранном пока пусто'
+                                                      : 'Треков с дизлайком пока нет'),
+                                              const SizedBox(height: 8),
+                                              if (_query.isNotEmpty)
+                                                TextButton(
+                                                    onPressed: _clearSearch,
+                                                    child: const Text(
+                                                        'Сбросить поиск')),
+                                            ])));
+                              }
+                              return _libraryRows(view, feedback);
+                            }),
+                  );
+                })),
+      ]);
+
+  Widget _libraryRows(LibraryTrackView view, Map<int, TrackFeedback> feedback) {
+    final tracks = view.tracks;
+    final colors = Theme.of(context).colorScheme;
+    final largeText = _largeText(context);
+    final titleLines = largeText ? 2 : 1;
+    final showCompleteness = !largeText ||
+        _sort == LibraryTrackSortOption.metadataCompletenessLowFirst;
+    return StreamBuilder<Track?>(
+      stream: _playingTracks,
+      initialData: widget.player.currentTrack,
+      builder: (context, playing) => ListView.builder(
+          key: ValueKey(_filter),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          itemCount: tracks.length,
+          // Same ListTile geometry and text scaling as real
+          // rows, without reading a prototype cover file.
+          prototypeItem: ListTile(
+              horizontalTitleGap: 12,
+              leading: const SizedBox.square(dimension: 52),
+              title: Text(largeText ? ' \n ' : ' ', maxLines: titleLines),
+              subtitle: const Text(' ', maxLines: 1)),
+          itemBuilder: (context, index) {
+            final track = tracks[index];
+            final group = view.versions[track.filePath];
+            return ListTile(
+                selected: isSameTrack(track, playing.data),
+                selectedTileColor:
+                    colors.primaryContainer.withValues(alpha: .55),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+                horizontalTitleGap: 12,
+                leading: _Cover(track: track),
+                title: Text(track.displayTitle,
+                    maxLines: titleLines, overflow: TextOverflow.ellipsis),
+                subtitle: Text(track.artist ?? 'Неизвестный исполнитель',
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (group != null)
+                      TrackVariantsButton(
+                        group: group,
+                        onPressed: () => unawaited(showTrackVariantsDialog(
+                          context,
+                          group: group,
+                          repository: widget.libraryVariants!,
+                          play: (track) => widget.playTrack(
+                              track, group.withPlaybackVersion(track, tracks)),
+                        )),
+                      ),
+                    if (showCompleteness)
+                      Tooltip(
+                          message: buildMetadataCompletenessTooltip(track),
+                          child: Text(buildMetadataCompletenessLabel(track),
+                              style: Theme.of(context).textTheme.labelSmall)),
+                    if (widget.queue != null)
+                      _trackActions(track, feedback[track.id]),
+                  ],
+                ),
+                onTap: () => _command(() => widget.playTrack(track, tracks)));
+          }),
+    );
+  }
+
+  Widget _miniPlayer() => StreamBuilder<PlayerState>(
+        stream: widget.player.stateStream,
+        initialData: widget.player.state,
+        builder: (context, snapshot) {
+          final state = snapshot.data ?? widget.player.state;
+          final track = state.currentTrack;
+          if (track == null) return const SizedBox.shrink();
+          final colors = Theme.of(context).colorScheme;
+          return AndroidTrackDetails(
+            track: track,
+            editor: widget.trackEditor,
+            builder: (context, track) => Material(
+              key: const ValueKey('android-mini-player'),
+              color: colors.surfaceContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(children: [
+                      Expanded(child: _nowPlayingSummary(track)),
+                      ..._playbackButtons(state),
+                    ]),
+                    if (state.status == PlayerPlaybackStatus.loading)
+                      const LinearProgressIndicator(minHeight: 2),
+                    if (state.hasError)
+                      const Text('Не удалось открыть трек.',
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Row(children: [
+                      Expanded(
+                        child: SliderTheme(
+                          data:
+                              SliderTheme.of(context).copyWith(trackHeight: 2),
+                          child: AndroidPlaybackProgress(
+                            key: const ValueKey('android-mini-player-progress'),
+                            player: widget.player,
+                            state: state,
+                          ),
+                        ),
+                      ),
+                      if (widget.queue != null)
+                        IconButton(
+                          tooltip: 'Открыть очередь',
+                          icon: const Icon(Icons.queue_music_rounded),
+                          onPressed: _openQueue,
+                        ),
+                      _nowPlayingFeedback(track),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       );
 }
 

@@ -31,11 +31,16 @@ Future<void> addAndroidTrackToPlaylist(
 
 final class AndroidPlaylistsScreen extends StatefulWidget {
   const AndroidPlaylistsScreen(
-      {super.key, required this.repository, required this.queue, this.editor});
+      {super.key,
+      required this.repository,
+      required this.queue,
+      this.editor,
+      this.embedded = false});
 
   final PlaylistRepository repository;
   final PlaybackQueueService queue;
   final AndroidTrackEditor? editor;
+  final bool embedded;
 
   @override
   State<AndroidPlaylistsScreen> createState() => _AndroidPlaylistsScreenState();
@@ -101,14 +106,18 @@ final class _AndroidPlaylistsScreenState extends State<AndroidPlaylistsScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Плейлисты'), actions: [
-          IconButton(
-              tooltip: 'Создать плейлист',
-              onPressed: _busy ? null : _create,
-              icon: const Icon(Icons.playlist_add_rounded)),
-        ]),
+        appBar: AppBar(
+            automaticallyImplyLeading: !widget.embedded,
+            title: const Text('Плейлисты'),
+            actions: [
+              IconButton(
+                  tooltip: 'Создать плейлист',
+                  onPressed: _busy ? null : _create,
+                  icon: const Icon(Icons.playlist_add_rounded)),
+            ]),
         body: SafeArea(
           top: false,
+          bottom: !widget.embedded,
           child: StreamBuilder<List<PlaylistWithCount>>(
             stream: _playlists,
             builder: (context, snapshot) {

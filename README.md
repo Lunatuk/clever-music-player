@@ -1,10 +1,10 @@
 # Clever Music Player
 
-Current release: **0.4.1 (build 2067)**. Scans and verified download imports now
-share one full-file content key; eligible verified legacy records are normalized
-in schema 14 without a media rescan. See [file identity contracts](docs/architecture/full-file-identities.md).
-[Android import performance](docs/architecture/android-import-performance.md)
-is the next separate stage, ahead of quality-aware local-file checks.
+The current Android build is **0.24.0 (2089)**. The library, Wave and playlists
+are available as tabs with one shared mini-player. Library folders, Yandex Music,
+appearance and audio controls are in Settings. The current Windows build is
+**0.23.0 (2088)**. See the [manual checks](docs/MANUAL_CHECKS.md) and
+[roadmap](docs/ROADMAP.md).
 
 Release 0.4.0: Android imports preserve embedded
 Yandex source IDs from MP3/M4A/FLAC comments, including existing folders on
@@ -52,17 +52,18 @@ Local-first Flutter smart music player architecture.
 
 ## Current scope
 
-- Windows/macOS desktop first
-- Android-compatible package structure
+- Release builds for Windows x64 and Android ARM64
 - Local Drift SQLite database
 - Repository contracts with Drift implementations
-- Recommendation service skeleton with score reasons
+- Offline Wave with listening history, genre filters and score reasons
 - Local recursive library scanning
 - Exact file copies are hidden in My Music and Wave using full-file SHA-256;
   same-title tracks with different bytes remain separate
 - Fallback metadata extraction from file information
-- Placeholder UI for folder scanning and track listing
-- Playback queue is session-local in v1 and is not persisted across restarts
+- Local folders, search, playlists, feedback and queue management
+- Session restoration saves the current track, position and manual queue
+- Configurable ReplayGain by track or album
+- Manual and scheduled library updates from selected Yandex Music collections
 - Smart Wave prepares the next candidate in advance; recommendation debug explains the selected track
 - Silent next-track preloading and automatic crossfade (default 3 seconds, configurable 0–10)
 

@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application
         android:allowBackup="false"
-        android:label="Clever Music Preview"
+        android:label="Clever Music Player"
         android:name="${applicationName}"
         android:icon="@mipmap/music_launcher">
         <activity

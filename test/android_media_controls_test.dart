@@ -47,7 +47,9 @@ void main() {
             dependencies: dependencies, bookmarks: bookmarks));
         await f.repositories.tracks.watchAllTracks().first;
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Внешний вид'));
+        await tester.tap(find.byTooltip('Настройки'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Внешний вид'));
         await tester.pumpAndSettle();
         final controller = tester
             .widget<AppearanceSettingsScreen>(
@@ -64,6 +66,8 @@ void main() {
         expect(f.first.playCalls, 1);
         expect(Theme.of(tester.element(find.text('Акцентный цвет'))).brightness,
             Brightness.light);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
         expect(

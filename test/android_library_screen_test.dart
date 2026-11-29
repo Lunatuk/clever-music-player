@@ -140,7 +140,10 @@ void main() {
     final first = f.player.currentTrack!;
     expect(queue.state.activeSource, PlaybackSource.wave);
     expect(f.player.isPlaying, isTrue);
-    expect(find.text(first.displayTitle), findsOneWidget);
+    final waveTrack = find.descendant(
+        of: find.byType(AndroidWaveScreen),
+        matching: find.text(first.displayTitle));
+    expect(waveTrack, findsOneWidget);
     await tester.tap(find.byTooltip('Следующий трек'));
     await tester.pumpAndSettle();
     final second = f.player.currentTrack!;
@@ -156,13 +159,13 @@ void main() {
     expect(f.player.currentTrack?.id, first.id);
     expect(f.player.isPlaying, isTrue);
 
-    await tester.tap(find.text(first.displayTitle));
+    await tester.tap(waveTrack);
     await tester.pumpAndSettle();
     expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
     await tester.tap(find.byTooltip('Свернуть плеер'));
     await tester.pumpAndSettle();
     expect(tester.widget<ChoiceChip>(discoveries).selected, isTrue);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byTooltip('Открыть полный плеер'), findsOneWidget);
     expect(f.player.isPlaying, isTrue);
@@ -191,6 +194,78 @@ void main() {
     expect(find.text('В библиотеке нет треков, доступных для воспроизведения.'),
         findsOneWidget);
     expect(f.player.isPlaying, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Android tabs keep the same player, query and scroll position',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewInsets);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    final tracks = await f.seedTracks([
+      for (var i = 0; i < 40; i++) 'Запись ${i.toString().padLeft(2, '0')}',
+      'Другая песня',
+    ]);
+    await queue.playTrackManually(tracks.first);
+    await tester.pumpWidget(f.app(
+        library: tracks,
+        queue: queue,
+        showManagement: true,
+        textScale: 2,
+        showComparison: true));
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('android-library-search'));
+    await tester.enterText(search, 'Запись');
+    final editor = tester.state<EditableTextState>(find.byType(EditableText));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 245);
+    await tester.pumpAndSettle();
+    expect(tester.state<EditableTextState>(find.byType(EditableText)),
+        same(editor));
+    expect(find.byType(NavigationBar), findsNothing);
+    tester.view.resetViewInsets();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    final library = find.byType(ListView);
+    final scroll =
+        find.descendant(of: library, matching: find.byType(Scrollable));
+    final current = find.widgetWithText(ListTile, tracks.first.displayTitle);
+    expect(tester.widget<ListTile>(current).selected, isTrue);
+    await tester.drag(library, const Offset(0, -420));
+    await tester.pumpAndSettle();
+    final offset = tester.state<ScrollableState>(scroll).position.pixels;
+    expect(offset, greaterThan(300));
+
+    Finder destination(String label) => find.byWidgetPredicate(
+        (widget) => widget is NavigationDestination && widget.label == label);
+    await tester.tap(destination('Волна'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidWaveScreen), findsOneWidget);
+    final mini = find.byKey(const ValueKey('android-mini-player'));
+    expect(mini, findsOneWidget);
+    await tester.tap(destination('Плейлисты'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Создать плейлист'), findsOneWidget);
+    expect(mini, findsOneWidget);
+    expect(f.player.currentTrack?.id, tracks.first.id);
+    expect(f.player.isPlaying, isTrue);
+    expect(f.engine.playCalls, 1);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).controller?.text, 'Запись');
+    expect(tester.state<ScrollableState>(scroll).position.pixels, offset);
+    expect(tester.getBottomLeft(find.byType(NavigationBar)).dy,
+        lessThanOrEqualTo(696));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
@@ -495,7 +570,7 @@ void main() {
     expect(
         queue.state.manualQueue.map((t) => t.id), [tracks[2].id, tracks[1].id]);
 
-    await tester.tap(find.text('Очередь'));
+    await tester.tap(find.byTooltip('Открыть очередь'));
     await tester.pumpAndSettle();
     await _pickTrackAction(
         tester, 'Бета', 'Действия с треком очереди', 'Поднять выше');
@@ -772,7 +847,9 @@ void main() {
     await tester.enterText(
         find.byKey(const ValueKey('android-library-search')), 'Тест');
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('О версии'));
+    await tester.tap(find.byTooltip('Настройки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('О версии'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Варианты дизайна'));
     await tester.pumpAndSettle();
@@ -782,6 +859,8 @@ void main() {
     expect(f.player.isPlaying, isTrue);
     expect(f.engine.playCalls, 1);
     await tester.tap(find.byType(BackButton).first);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(
         tester
@@ -949,16 +1028,16 @@ void main() {
     await fixture.player.playTrack(fixture.track);
     await tester.pumpWidget(fixture.app(textScale: 2));
     await tester.pump();
-    await tester.tap(find.byTooltip('Добавить папку'));
+    await _openFolderPicker(tester);
     await tester.pump();
     expect(fixture.documents.folderPicks, 1);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(
         tester
-            .widget<IconButton>(
-                find.widgetWithIcon(IconButton, Icons.add_rounded))
-            .onPressed,
-        isNull);
+            .widget<PopupMenuButton>(
+                find.byKey(const ValueKey('android-library-import')))
+            .enabled,
+        isFalse);
     expect(tester.takeException(), isNull);
     fixture.documents.picker.complete(null);
     await tester.pump();
@@ -980,7 +1059,7 @@ void main() {
       await fixture.player.playTrack(fixture.track);
       await tester.pumpWidget(fixture.app(textScale: 2));
       await tester.pump();
-      await tester.tap(find.byTooltip('Добавить папку'));
+      await _openFolderPicker(tester);
       fixture.documents.picker
           .complete(ContentUriAudioSource('content://test/tree/Music'));
       await tester.pump();
@@ -996,6 +1075,15 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+}
+
+Future<void> _openFolderPicker(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Добавить музыку'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Добавить папку').last);
+  // Finish the menu's exit animation while the system picker is pending.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 320));
 }
 
 Future<void> _pickTrackAction(
@@ -1072,13 +1160,16 @@ final class _Fixture {
           PlaybackQueueService? queue,
           AndroidTrackEditor? trackEditor,
           bool showManagement = false,
-          double keyboard = 0}) =>
+          bool showComparison = false,
+          double? keyboard}) =>
       MaterialApp(
         theme: ThemeData(useMaterial3: true, brightness: Brightness.dark),
         builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
                 textScaler: TextScaler.linear(textScale),
-                viewInsets: EdgeInsets.only(bottom: keyboard)),
+                viewInsets: keyboard == null
+                    ? null
+                    : EdgeInsets.only(bottom: keyboard)),
             child: child!),
         home: AndroidLibraryScreen(
             importer: importer,
@@ -1086,6 +1177,7 @@ final class _Fixture {
             libraryVariants: variants,
             queue: queue,
             trackEditor: trackEditor,
+            compareAudio: showComparison ? (_, __, ___) async {} : null,
             playlists: showManagement ? repositories.playlists : null,
             feedbackRepository: queue == null
                 ? null
@@ -1102,9 +1194,10 @@ final class _Fixture {
                     track: track, visibleTracks: tracks);
               }
             },
-            previous: () async {},
+            previous: () async => queue?.previous(),
             next: () async {
               nextCalls++;
+              await queue?.next();
             },
             stop: player.stop),
       );
