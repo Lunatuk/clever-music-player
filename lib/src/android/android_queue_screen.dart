@@ -4,12 +4,13 @@ import 'package:flutter/material.dart';
 import '../domain/models/track.dart';
 import '../queue/playback_queue_service.dart';
 import '../queue/queue_state.dart';
-import '../ui/track_display_helpers.dart';
+import 'android_artist_link.dart';
 
 final class AndroidQueueScreen extends StatelessWidget {
-  const AndroidQueueScreen({super.key, required this.queue});
+  const AndroidQueueScreen({super.key, required this.queue, this.onArtist});
 
   final PlaybackQueueService queue;
+  final ValueChanged<String>? onArtist;
 
   void _edit(BuildContext context, List<Track> displayed, VoidCallback action) {
     if (queue.state.isChoosingNext ||
@@ -63,13 +64,20 @@ final class AndroidQueueScreen extends StatelessWidget {
                 header: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (current != null)
+                    if (current != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: Text('Текущий трек',
+                            style: Theme.of(context).textTheme.titleSmall),
+                      ),
                       ListTile(
                         leading: const Icon(Icons.music_note_rounded),
                         title: Text(current.displayTitle,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: const Text('Текущий трек'),
+                        subtitle: AndroidArtistLink(
+                            track: current, onArtist: onArtist),
                       ),
+                    ],
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       child: Text(
@@ -96,8 +104,8 @@ final class AndroidQueueScreen extends StatelessWidget {
                                   child: Icon(Icons.drag_handle_rounded)))),
                   title: Text(tracks[index].displayTitle,
                       maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(artistLabel(tracks[index]),
-                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: AndroidArtistLink(
+                      track: tracks[index], onArtist: onArtist),
                   onTap: state.isChoosingNext
                       ? null
                       : () =>

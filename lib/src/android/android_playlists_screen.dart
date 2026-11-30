@@ -5,6 +5,7 @@ import '../domain/models/track.dart';
 import '../domain/repositories/playlist_repository.dart';
 import '../queue/playback_queue_service.dart';
 import '../ui/track_display_helpers.dart';
+import 'android_artist_link.dart';
 import 'android_track_editor.dart';
 
 Future<void> addAndroidTrackToPlaylist(
@@ -35,11 +36,13 @@ final class AndroidPlaylistsScreen extends StatefulWidget {
       required this.repository,
       required this.queue,
       this.editor,
+      this.onArtist,
       this.embedded = false});
 
   final PlaylistRepository repository;
   final PlaybackQueueService queue;
   final AndroidTrackEditor? editor;
+  final ValueChanged<String>? onArtist;
   final bool embedded;
 
   @override
@@ -166,6 +169,7 @@ final class _AndroidPlaylistsScreenState extends State<AndroidPlaylistsScreen> {
                                     playlist: playlist.playlist,
                                     repository: widget.repository,
                                     queue: widget.queue,
+                                    onArtist: widget.onArtist,
                                     editor: widget.editor))),
                   );
                 },
@@ -184,12 +188,14 @@ final class _PlaylistTracksScreen extends StatefulWidget {
     required this.repository,
     required this.queue,
     required this.editor,
+    this.onArtist,
   });
 
   final Playlist playlist;
   final PlaylistRepository repository;
   final PlaybackQueueService queue;
   final AndroidTrackEditor? editor;
+  final ValueChanged<String>? onArtist;
 
   @override
   State<_PlaylistTracksScreen> createState() => _PlaylistTracksScreenState();
@@ -307,9 +313,11 @@ final class _PlaylistTracksScreenState extends State<_PlaylistTracksScreen> {
                                             Icon(Icons.drag_handle_rounded)))),
                         title: Text(entry.track.displayTitle,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(entry.isPlayable
-                            ? artistLabel(entry.track)
-                            : entry.unavailableReason ?? 'Трек недоступен'),
+                        subtitle: entry.isPlayable
+                            ? AndroidArtistLink(
+                                track: entry.track, onArtist: widget.onArtist)
+                            : Text(
+                                entry.unavailableReason ?? 'Трек недоступен'),
                         onTap: entry.isPlayable && !_busy
                             ? () => _play(entries, entry)
                             : null,

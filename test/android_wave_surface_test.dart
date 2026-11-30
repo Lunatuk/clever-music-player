@@ -1,13 +1,54 @@
 import 'dart:ui' as ui;
 
+import 'package:clever_music_player/src/android/android_wave_audio.dart';
 import 'package:clever_music_player/src/android/android_wave_surface.dart';
 import 'package:clever_music_player/src/appearance/appearance_settings.dart';
 import 'package:clever_music_player/src/appearance/appearance_theme.dart';
+import 'package:clever_music_player/src/domain/models/models.dart';
+import 'package:clever_music_player/src/player/player_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('wave reacts to local audio at the current playhead',
+      (tester) async {
+    const channel =
+        MethodChannel('dev.lunatuk.clever_music_player/wave_levels');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return Uint8List.fromList([0, 0, 12, 130]);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final track = Track.fromSource(
+        source: ContentUriAudioSource('content://test/wave'),
+        title: 'Wave QA',
+        addedAt: DateTime(2026),
+        updatedAt: DateTime(2026));
+    final player = _TestPlayhead();
+    final audio = AndroidWaveAudio();
+    addTearDown(audio.dispose);
+    audio.sync(track, player, enabled: false);
+    await tester.pump();
+    expect(calls, isEmpty);
+    audio.sync(track, player, enabled: true);
+    await tester.pump();
+    expect(calls.single.method, 'read');
+    expect(calls.single.arguments['source'], track.filePath);
+    expect(audio.level(), 0);
+    player.position = const Duration(milliseconds: 100);
+    final quiet = audio.level();
+    expect(quiet, greaterThan(0));
+    player.position = const Duration(milliseconds: 150);
+    expect(audio.level(), greaterThan(quiet));
+    audio.sync(track, player, enabled: false);
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, hasLength(1));
+  });
+
   testWidgets(
       'water moves while playing, settles on pause and uses the current accent',
       (tester) async {
@@ -62,4 +103,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(listEquals(calm, await raster()), isFalse);
   });
+}
+
+class _TestPlayhead extends Fake implements PlayerService {
+  @override
+  Duration position = Duration.zero;
+
+  @override
+  Duration get duration => const Duration(minutes: 3);
 }

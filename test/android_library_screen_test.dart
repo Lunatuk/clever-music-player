@@ -130,11 +130,15 @@ void main() {
     expect(f.engine.playCalls, 1);
     expect(queue.state.activeSource, PlaybackSource.library);
 
+    await tester.tap(find.byKey(const ValueKey('android-wave-settings')));
+    await tester.pumpAndSettle();
     final discoveries = find.widgetWithText(ChoiceChip, 'Открытия');
     await tester.tap(discoveries);
     await tester.pumpAndSettle();
     expect(tester.widget<ChoiceChip>(discoveries).selected, isTrue);
     expect(queue.state.selectedWaveMode, WaveMode.discovery);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Запустить волну'));
     await tester.pumpAndSettle();
     final first = f.player.currentTrack!;
@@ -167,7 +171,7 @@ void main() {
     expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
     await tester.tap(find.byTooltip('Свернуть плеер'));
     await tester.pumpAndSettle();
-    expect(tester.widget<ChoiceChip>(discoveries).selected, isTrue);
+    expect(queue.state.selectedWaveMode, WaveMode.discovery);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byTooltip('Открыть полный плеер'), findsOneWidget);
@@ -254,7 +258,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AndroidWaveScreen), findsOneWidget);
     final mini = find.byKey(const ValueKey('android-mini-player'));
-    expect(mini, findsOneWidget);
+    expect(mini, findsNothing);
     await tester.tap(destination('Плейлисты'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Создать плейлист'), findsOneWidget);
@@ -275,7 +279,7 @@ void main() {
   });
 
   testWidgets(
-      'Wave is the start tab and an upward mini-player swipe opens playback',
+      'Wave is the start tab and the player follows swipes in both directions',
       (tester) async {
     tester.view.physicalSize = const Size(390, 790);
     tester.view.devicePixelRatio = 1;
@@ -290,29 +294,91 @@ void main() {
         library: tracks,
         queue: queue,
         showManagement: true,
-        startOnWave: true));
+        startOnWave: true,
+        reducedMotion: false));
     await tester.pumpAndSettle();
     expect(find.byType(AndroidWaveScreen), findsOneWidget);
     expect(f.player.isPlaying, isFalse);
-    await tester.tap(find.text('Запустить волну'));
+    final mini = find.byKey(const ValueKey('android-mini-player'));
+    expect(mini, findsNothing);
+    await tester.tap(find.text('Медиатека'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tracks.first.displayTitle));
     await tester.pumpAndSettle();
     expect(f.player.isPlaying, isTrue);
-    final mini = find.byKey(const ValueKey('android-mini-player'));
     final progress = find.byKey(const ValueKey('android-mini-player-progress'));
     await tester.drag(progress, const Offset(45, 0));
     await tester.pumpAndSettle();
     expect(find.byType(AndroidNowPlayingScreen), findsNothing);
     expect(f.engine.seekPositions, isNotEmpty);
-    await tester.dragFrom(
-        tester.getTopLeft(mini) + const Offset(90, 20), const Offset(0, -84));
+    final full = find.byKey(const ValueKey('android-expanded-player'));
+    final opening = await tester
+        .startGesture(tester.getTopLeft(mini) + const Offset(90, 20));
+    await opening.moveBy(const Offset(0, -42));
+    await tester.pump();
+    final midSwipe = tester.getTopLeft(full).dy;
+    expect(midSwipe, greaterThan(0));
+    await opening.moveBy(const Offset(0, -105));
+    await tester.pump();
+    expect(tester.getTopLeft(full).dy, closeTo(midSwipe - 105, .1));
+    await opening.up();
     await tester.pumpAndSettle();
     expect(find.byType(AndroidNowPlayingScreen), findsOneWidget);
     expect(f.engine.playCalls, 1);
-    await tester.tap(find.byTooltip('Свернуть плеер'));
+    final cover =
+        find.descendant(of: full, matching: find.byType(TrackArtwork));
+    final cancelled = await tester.startGesture(tester.getCenter(cover));
+    await cancelled.moveBy(const Offset(0, 35));
+    await tester.pump();
+    expect(tester.getTopLeft(full).dy, closeTo(35, .1));
+    await cancelled.cancel();
     await tester.pumpAndSettle();
-    expect(find.byType(AndroidWaveScreen), findsOneWidget);
+    expect(tester.getTopLeft(full).dy, 0);
+    final closing = await tester.startGesture(tester.getCenter(cover));
+    await closing.moveBy(const Offset(0, 105));
+    await tester.pump();
+    expect(tester.getTopLeft(full).dy, closeTo(105, .1));
+    await closing.up();
+    await tester.pumpAndSettle();
+    expect(full, findsNothing);
     expect(f.player.isPlaying, isTrue);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'artist link on Wave opens the library with an exact artist filter',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 790);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final queue = f.createQueue();
+    addTearDown(queue.dispose);
+    final tracks = await f.seedTracks(
+      ['Первая запись', 'Другая запись', 'Северный свет'],
+      artists: ['Северный свет', 'СЕВЕРНЫЙ СВЕТ', 'Южный свет'],
+    );
+    await queue.playTrackManually(tracks.first);
+    await tester.pumpWidget(f.app(
+        library: tracks,
+        queue: queue,
+        showManagement: true,
+        startOnWave: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Треки исполнителя Северный свет'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(InputChip, 'Северный свет'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Первая запись'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Другая запись'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Южный свет'), findsNothing);
+    expect(f.player.currentTrack?.id, tracks.first.id);
+    await tester.tap(find.byTooltip('Сбросить фильтр исполнителя'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Южный свет'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
@@ -1176,11 +1242,14 @@ final class _Fixture {
       addedAt: DateTime(2026),
       updatedAt: DateTime(2026));
 
-  Future<List<Track>> seedTracks(List<String> titles) async {
+  Future<List<Track>> seedTracks(List<String> titles,
+      {List<String>? artists}) async {
     final result = <Track>[];
     for (var index = 0; index < titles.length; index++) {
       final item = track.copyWith(
-          title: titles[index], filePath: 'content://music.test/track-$index');
+          title: titles[index],
+          artist: artists?[index] ?? track.artist,
+          filePath: 'content://music.test/track-$index');
       result
           .add(item.copyWith(id: await repositories.tracks.upsertTrack(item)));
     }
@@ -1208,12 +1277,13 @@ final class _Fixture {
           bool showManagement = false,
           bool showComparison = false,
           bool startOnWave = false,
+          bool reducedMotion = true,
           double? keyboard}) =>
       MaterialApp(
         theme: ThemeData(useMaterial3: true, brightness: Brightness.dark),
         builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
-                disableAnimations: true,
+                disableAnimations: reducedMotion,
                 textScaler: TextScaler.linear(textScale),
                 viewInsets: keyboard == null
                     ? null

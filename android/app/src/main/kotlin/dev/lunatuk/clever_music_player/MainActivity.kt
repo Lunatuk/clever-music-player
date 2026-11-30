@@ -15,6 +15,9 @@ class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerLibraryPlugins(flutterEngine)
+        if (!flutterEngine.plugins.has(WaveLevelsPlugin::class.java)) {
+            flutterEngine.plugins.add(WaveLevelsPlugin())
+        }
         if (!flutterEngine.plugins.has(YandexSchedulePlugin::class.java)) {
             flutterEngine.plugins.add(YandexSchedulePlugin())
         }

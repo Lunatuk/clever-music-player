@@ -2,7 +2,7 @@ name: clever_music_player
 description: Local-first smart music player for desktop, with Android-compatible architecture.
 publish_to: none
 
-version: 0.25.0+2090
+version: 0.26.0+2091
 
 environment:
   sdk: ^3.6.0

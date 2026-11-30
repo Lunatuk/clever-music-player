@@ -14,6 +14,7 @@ import '../ui/playback_transition_settings.dart';
 import '../ui/track_artwork.dart';
 import '../ui/track_display_helpers.dart';
 import 'android_playback_progress.dart';
+import 'android_artist_link.dart';
 import 'android_queue_screen.dart';
 import 'android_track_actions.dart';
 import 'android_track_editor.dart';
@@ -31,6 +32,9 @@ final class AndroidNowPlayingScreen extends StatefulWidget {
     this.playlists,
     this.editor,
     this.stop,
+    this.onCollapse,
+    this.onArtist,
+    this.collapseGesture,
   });
 
   final PlayerService player;
@@ -38,6 +42,9 @@ final class AndroidNowPlayingScreen extends StatefulWidget {
   final PlaylistRepository? playlists;
   final AndroidTrackEditor? editor;
   final Future<void> Function()? stop;
+  final VoidCallback? onCollapse;
+  final ValueChanged<String>? onArtist;
+  final Widget Function(Widget)? collapseGesture;
 
   @override
   State<AndroidNowPlayingScreen> createState() =>
@@ -94,7 +101,7 @@ final class _AndroidNowPlayingScreenState
       appBar: AppBar(
         leading: IconButton(
           tooltip: 'Свернуть плеер',
-          onPressed: () => Navigator.maybePop(context),
+          onPressed: widget.onCollapse ?? () => Navigator.maybePop(context),
           icon: const Icon(Icons.keyboard_arrow_down_rounded),
         ),
         title: const Text('Сейчас играет'),
@@ -108,7 +115,9 @@ final class _AndroidNowPlayingScreenState
           IconButton(
             tooltip: 'Открыть очередь',
             onPressed: () => Navigator.of(context).push(appearanceRoute<void>(
-                context, (_) => AndroidQueueScreen(queue: queue))),
+                context,
+                (_) => AndroidQueueScreen(
+                    queue: queue, onArtist: widget.onArtist))),
             icon: const Icon(Icons.queue_music_rounded),
           ),
         ],
@@ -143,12 +152,14 @@ final class _AndroidNowPlayingScreenState
                       track: track,
                       editor: widget.editor,
                       builder: (context, track) {
-                        final artwork = TrackArtwork(
+                        final cover = TrackArtwork(
                           track: track,
                           size: coverSize,
                           borderRadius:
                               AppearanceTokens.of(context).coverRadius,
                         );
+                        final artwork =
+                            widget.collapseGesture?.call(cover) ?? cover;
                         final controls = _controls(track);
                         return wide
                             ? Row(
@@ -225,9 +236,10 @@ final class _AndroidNowPlayingScreenState
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: text.headlineSmall),
-                      Text(artistLabel(track),
+                      AndroidArtistLink(
+                          track: track,
+                          onArtist: widget.onArtist,
                           maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: text.bodyLarge),
                       if (source != null)
                         Text(source,

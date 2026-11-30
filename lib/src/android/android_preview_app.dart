@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../app/app_dependencies.dart';
@@ -39,6 +40,7 @@ import 'audio_documents.dart';
 import 'android_media_controls.dart';
 import 'android_folder_bookmarks.dart';
 import 'android_now_playing_screen.dart';
+import 'android_artist_link.dart';
 import 'android_playback_progress.dart';
 import 'android_playlists_screen.dart';
 import 'android_queue_screen.dart';
@@ -278,14 +280,17 @@ enum _FeedbackFilter {
   final TrackFeedback? feedback;
 }
 
-final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
+final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
+    with TickerProviderStateMixin {
   final _search = TextEditingController();
   late final _AndroidTab _homeTab;
   late final Set<_AndroidTab> _visited;
   late _AndroidTab _tab;
   bool _showCopies = false;
-  bool _openingNowPlaying = false;
-  double _miniDrag = 0;
+  late final _panel = AnimationController(vsync: this);
+  late final _tabMotion = AnimationController(vsync: this, value: 1);
+  double _dragOrigin = 0, _dragDelta = 0;
+  String? _artist;
   String _query = '';
   String? _dismissedImportMessage;
   LibraryTrackSortOption _sort = LibraryTrackSortOption.title;
@@ -305,6 +310,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     Map<int, TrackFeedback>?,
     GenreFilter,
     bool,
+    String?,
   )? _viewInput;
   LibraryTrackView? _cachedView;
 
@@ -385,12 +391,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       filter == null ? null : feedback,
       genres,
       _showCopies,
+      _artist,
     );
     if (input == _viewInput) return _cachedView!;
     final view = buildLibraryTrackView(
-        tracks: filter == null
-            ? tracks
-            : tracks.where((track) => feedback[track.id] == filter),
+        tracks: tracks.where((track) =>
+            _matchesArtist(track, _artist) &&
+            (filter == null || feedback[track.id] == filter)),
         searchQuery: _query,
         showMissingTracks: false,
         showExactCopies: _showCopies,
@@ -412,12 +419,21 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   Future<List<Track>> _libraryGenreTracks() async {
     final input = _viewInput;
     if (input == null) return const [];
-    final (tracks, evidence, query, sort, filter, feedback, _, showCopies) =
-        input;
+    final (
+      tracks,
+      evidence,
+      query,
+      sort,
+      filter,
+      feedback,
+      _,
+      showCopies,
+      artist
+    ) = input;
     return buildLibraryTrackView(
-      tracks: filter.feedback == null
-          ? tracks
-          : tracks.where((track) => feedback?[track.id] == filter.feedback),
+      tracks: tracks.where((track) =>
+          _matchesArtist(track, artist) &&
+          (filter.feedback == null || feedback?[track.id] == filter.feedback)),
       searchQuery: query,
       showMissingTracks: false,
       showExactCopies: showCopies,
@@ -431,6 +447,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     widget.copies?.removeListener(_onCopiesChanged);
     widget.queue?.genres.removeListener(_onGenresChanged);
     _search.dispose();
+    _panel.dispose();
+    _tabMotion.dispose();
     super.dispose();
   }
 
@@ -499,11 +517,11 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                 style: theme.textTheme.titleSmall,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis),
-            Text(artistLabel(track),
+            AndroidArtistLink(
+                track: track,
+                onArtist: _openArtist,
                 style: theme.textTheme.labelSmall
-                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis),
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
           ],
         ),
       ),
@@ -523,22 +541,65 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
     );
   }
 
-  Future<void> _openNowPlaying() async {
-    final queue = widget.queue;
-    if (queue == null || _openingNowPlaying || !mounted) return;
-    _openingNowPlaying = true;
-    try {
-      await Navigator.of(context).push(appearanceRoute<void>(
-          context,
-          (_) => AndroidNowPlayingScreen(
-              player: widget.player,
-              queue: queue,
-              playlists: widget.playlists,
-              editor: widget.trackEditor,
-              stop: widget.stop)));
-    } finally {
-      _openingNowPlaying = false;
+  void _setPlayerExpanded(bool expanded) {
+    if (widget.queue == null) return;
+    final duration = AppearanceTokens.of(context).duration(context, 300);
+    final target = expanded ? 1.0 : 0.0;
+    if (duration == Duration.zero) {
+      _panel.value = target;
+    } else {
+      _panel.animateTo(target, duration: duration, curve: Curves.easeOutCubic);
     }
+  }
+
+  void _openNowPlaying() => _setPlayerExpanded(true);
+
+  Widget _playerGesture(Widget child, {required bool expand}) {
+    if (widget.queue == null) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      dragStartBehavior: DragStartBehavior.down,
+      onVerticalDragStart: (_) {
+        _panel.stop();
+        _dragOrigin = _panel.value;
+        _dragDelta = 0;
+      },
+      onVerticalDragUpdate: (details) {
+        _dragDelta += details.primaryDelta ?? 0;
+        if (AppearanceTokens.of(context).duration(context) != Duration.zero) {
+          _panel.value = (_dragOrigin - _dragDelta / _playerTravel(context))
+              .clamp(0.0, 1.0);
+        }
+      },
+      onVerticalDragCancel: () => _setPlayerExpanded(!expand),
+      onVerticalDragEnd: (details) {
+        final distance = _dragDelta * (expand ? -1 : 1);
+        final speed = (details.primaryVelocity ?? 0) * (expand ? -1 : 1);
+        final completed = distance >= 52 || (distance >= 14 && speed >= 380);
+        _setPlayerExpanded(completed ? expand : !expand);
+      },
+      child: child,
+    );
+  }
+
+  double _playerTravel(BuildContext context) =>
+      (MediaQuery.sizeOf(context).height - 72).clamp(180.0, 3000.0);
+
+  static bool _matchesArtist(Track track, String? artist) =>
+      artist == null ||
+      track.artist?.trim().toLowerCase() == artist.toLowerCase();
+
+  void _openArtist(String artist) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _setPlayerExpanded(false);
+    _search.clear();
+    setState(() {
+      _artist = artist;
+      _query = '';
+      _filter = _FeedbackFilter.all;
+    });
+    _selectTab(_AndroidTab.library);
   }
 
   List<Widget> _playbackButtons(PlayerState state) => [
@@ -566,6 +627,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       _visited.add(tab);
       _tab = tab;
     });
+    final duration = AppearanceTokens.of(context).duration(context, 205);
+    if (duration == Duration.zero) {
+      _tabMotion.value = 1;
+    } else {
+      _tabMotion.duration = duration;
+      _tabMotion.forward(from: 0);
+    }
   }
 
   void _openSettings() {
@@ -586,7 +654,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                       copies: copies, importer: widget.importer),
               queueScreen: queue == null
                   ? null
-                  : (_) => AndroidQueueScreen(queue: queue),
+                  : (_) =>
+                      AndroidQueueScreen(queue: queue, onArtist: _openArtist),
               playback: player is PlaybackTransitions
                   ? player as PlaybackTransitions
                   : null,
@@ -596,8 +665,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
   void _openQueue() {
     final queue = widget.queue;
     if (queue == null) return;
-    Navigator.of(context).push(appearanceRoute<void>(
-        context, (_) => AndroidQueueScreen(queue: queue)));
+    Navigator.of(context).push(appearanceRoute<void>(context,
+        (_) => AndroidQueueScreen(queue: queue, onArtist: _openArtist)));
   }
 
   PreferredSizeWidget _libraryHeader() => AppBar(
@@ -663,89 +732,162 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
           top: false, bottom: false, child: _libraryContents(keyboard)),
     );
     final hasTabs = queue != null && playlists != null;
-    return PopScope(
-      canPop: !hasTabs || _tab == _homeTab,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && hasTabs) _selectTab(_homeTab);
-      },
-      child: Scaffold(
-        body: hasTabs
-            ? IndexedStack(
-                index: _tab.index,
-                sizing: StackFit.expand,
+    final onWave = hasTabs && _tab == _AndroidTab.wave;
+    final screen = Scaffold(
+      extendBody: onWave,
+      body: hasTabs
+          ? IndexedStack(
+              index: _tab.index,
+              sizing: StackFit.expand,
+              children: [
+                _tabBody(_AndroidTab.library, (_) => library),
+                _tabBody(
+                    _AndroidTab.wave,
+                    (_) => AndroidWaveScreen(
+                          player: widget.player,
+                          queue: queue,
+                          playlists: playlists,
+                          editor: widget.trackEditor,
+                          stop: widget.stop,
+                          onSettings: _openSettings,
+                          onOpenPlayer: _openNowPlaying,
+                          onArtist: _openArtist,
+                          playerGesture: (child) =>
+                              _playerGesture(child, expand: true),
+                        )),
+                _tabBody(
+                    _AndroidTab.playlists,
+                    (_) => AndroidPlaylistsScreen(
+                          repository: playlists,
+                          queue: queue,
+                          editor: widget.trackEditor,
+                          onArtist: _openArtist,
+                          embedded: true,
+                        )),
+              ],
+            )
+          : library,
+      bottomNavigationBar: keyboard
+          ? null
+          : SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  _tabBody(_AndroidTab.library, (_) => library),
-                  _tabBody(
-                      _AndroidTab.wave,
-                      (_) => AndroidWaveScreen(
-                            player: widget.player,
-                            queue: queue,
-                            playlists: playlists,
-                            editor: widget.trackEditor,
-                            stop: widget.stop,
-                            onSettings: _openSettings,
-                            embedded: true,
-                          )),
-                  _tabBody(
-                      _AndroidTab.playlists,
-                      (_) => AndroidPlaylistsScreen(
-                            repository: playlists,
-                            queue: queue,
-                            editor: widget.trackEditor,
-                            embedded: true,
-                          )),
+                  if (!onWave) _miniPlayer(),
+                  if (hasTabs)
+                    NavigationBar(
+                      height: short ? 52 : 64,
+                      backgroundColor: onWave
+                          ? Theme.of(context)
+                              .colorScheme
+                              .surface
+                              .withValues(alpha: .24)
+                          : null,
+                      elevation: onWave ? 0 : null,
+                      labelBehavior: short
+                          ? NavigationDestinationLabelBehavior.alwaysHide
+                          : NavigationDestinationLabelBehavior.alwaysShow,
+                      animationDuration:
+                          AppearanceTokens.of(context).duration(context),
+                      selectedIndex: _tab.index,
+                      onDestinationSelected: (index) =>
+                          _selectTab(_AndroidTab.values[index]),
+                      destinations: const [
+                        NavigationDestination(
+                          icon: Icon(Icons.library_music_outlined),
+                          selectedIcon: Icon(Icons.library_music_rounded),
+                          label: 'Медиатека',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.graphic_eq_outlined),
+                          selectedIcon: Icon(Icons.graphic_eq_rounded),
+                          label: 'Волна',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.queue_music_outlined),
+                          selectedIcon: Icon(Icons.queue_music_rounded),
+                          label: 'Плейлисты',
+                        ),
+                      ],
+                    ),
                 ],
-              )
-            : library,
-        bottomNavigationBar: keyboard
-            ? null
-            : SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _miniPlayer(),
-                    if (hasTabs)
-                      NavigationBar(
-                        height: short ? 52 : 64,
-                        labelBehavior: short
-                            ? NavigationDestinationLabelBehavior.alwaysHide
-                            : NavigationDestinationLabelBehavior.alwaysShow,
-                        animationDuration:
-                            AppearanceTokens.of(context).duration(context),
-                        selectedIndex: _tab.index,
-                        onDestinationSelected: (index) =>
-                            _selectTab(_AndroidTab.values[index]),
-                        destinations: const [
-                          NavigationDestination(
-                            icon: Icon(Icons.library_music_outlined),
-                            selectedIcon: Icon(Icons.library_music_rounded),
-                            label: 'Медиатека',
-                          ),
-                          NavigationDestination(
-                            icon: Icon(Icons.graphic_eq_outlined),
-                            selectedIcon: Icon(Icons.graphic_eq_rounded),
-                            label: 'Волна',
-                          ),
-                          NavigationDestination(
-                            icon: Icon(Icons.queue_music_outlined),
-                            selectedIcon: Icon(Icons.queue_music_rounded),
-                            label: 'Плейлисты',
-                          ),
-                        ],
-                      ),
-                  ],
+              ),
+            ),
+    );
+    final panel = queue == null
+        ? null
+        : _playerGesture(
+            AndroidNowPlayingScreen(
+              key: const ValueKey('android-expanded-player'),
+              player: widget.player,
+              queue: queue,
+              playlists: playlists,
+              editor: widget.trackEditor,
+              stop: widget.stop,
+              onArtist: _openArtist,
+              onCollapse: () => _setPlayerExpanded(false),
+              collapseGesture: (child) => _playerGesture(child, expand: false),
+            ),
+            expand: false,
+          );
+    return AnimatedBuilder(
+      animation: _panel,
+      child: screen,
+      builder: (context, child) {
+        final visible = panel != null && _panel.value > 0;
+        return PopScope(
+          canPop: !visible && (!hasTabs || _tab == _homeTab),
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (visible) {
+              _setPlayerExpanded(false);
+            } else if (hasTabs) {
+              _selectTab(_homeTab);
+            }
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Offstage(
+                offstage: _panel.value == 1,
+                child: TickerMode(
+                  enabled: _panel.value < 1,
+                  child: ExcludeFocus(
+                    excluding: visible,
+                    child: ExcludeSemantics(
+                      excluding: visible,
+                      child: IgnorePointer(ignoring: visible, child: child),
+                    ),
+                  ),
                 ),
               ),
-      ),
+              if (visible)
+                Transform.translate(
+                  offset:
+                      Offset(0, _playerTravel(context) * (1 - _panel.value)),
+                  child: panel,
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Widget _tabBody(_AndroidTab tab, WidgetBuilder buildPage) {
     if (!_visited.contains(tab)) return const SizedBox.shrink();
+    final active = _tab == tab;
+    final page = buildPage(context);
     return TickerMode(
-      enabled: _tab == tab,
-      child: ExcludeFocus(excluding: _tab != tab, child: buildPage(context)),
+      enabled: active,
+      child: ExcludeFocus(
+        excluding: !active,
+        child: FadeTransition(
+          opacity: active ? _tabMotion : const AlwaysStoppedAnimation(1.0),
+          child: page,
+        ),
+      ),
     );
   }
 
@@ -883,6 +1025,19 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
 
   Widget _libraryContents(bool keyboard) => Column(children: [
         _libraryControls(keyboard),
+        if (_artist case final artist?)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: InputChip(
+                label:
+                    Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+                deleteButtonTooltipMessage: 'Сбросить фильтр исполнителя',
+                onDeleted: () => setState(() => _artist = null),
+              ),
+            ),
+          ),
         if (!keyboard)
           ListenableBuilder(
               listenable: widget.importer,
@@ -1045,7 +1200,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
       stream: _playingTracks,
       initialData: widget.player.currentTrack,
       builder: (context, playing) => ListView.builder(
-          key: ValueKey(_filter),
+          key: ValueKey((_filter, _artist)),
           padding: const EdgeInsets.symmetric(horizontal: 6),
           itemCount: tracks.length,
           // Same ListTile geometry and text scaling as real
@@ -1068,8 +1223,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                 leading: _Cover(track: track),
                 title: Text(track.displayTitle,
                     maxLines: titleLines, overflow: TextOverflow.ellipsis),
-                subtitle: Text(track.artist ?? 'Неизвестный исполнитель',
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle:
+                    AndroidArtistLink(track: track, onArtist: _openArtist),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1112,27 +1267,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
             builder: (context, track) => Material(
               key: const ValueKey('android-mini-player'),
               color: colors.surfaceContainer,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                excludeFromSemantics: true,
-                onVerticalDragStart:
-                    widget.queue == null ? null : (_) => _miniDrag = 0,
-                onVerticalDragUpdate: widget.queue == null
-                    ? null
-                    : (details) => _miniDrag += details.primaryDelta ?? 0,
-                onVerticalDragCancel: () => _miniDrag = 0,
-                onVerticalDragEnd: widget.queue == null
-                    ? null
-                    : (details) {
-                        final offset = _miniDrag;
-                        _miniDrag = 0;
-                        if (offset <= -40 ||
-                            (offset <= -16 &&
-                                (details.primaryVelocity ?? 0) < -360)) {
-                          unawaited(_openNowPlaying());
-                        }
-                      },
-                child: Padding(
+              child: _playerGesture(
+                Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1170,6 +1306,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen> {
                     ],
                   ),
                 ),
+                expand: true,
               ),
             ),
           );
