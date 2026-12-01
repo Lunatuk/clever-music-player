@@ -383,6 +383,35 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('only the artist text opens the artist filter in a library row',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 790);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = await f.seedTracks(['Test song'], artists: ['Yushee']);
+    await tester.pumpWidget(f.app(library: tracks));
+    await tester.pumpAndSettle();
+    final rowFinder = find.widgetWithText(ListTile, 'Test song');
+    final author = find.descendant(
+        of: rowFinder, matching: find.byTooltip('Треки исполнителя Yushee'));
+    final authorRect = tester.getRect(author);
+    final row = tester.getRect(rowFinder);
+    final outsideAuthor = Offset(authorRect.right + 24, authorRect.center.dy);
+    expect(row.contains(outsideAuthor), isTrue);
+    await tester.tapAt(outsideAuthor);
+    await tester.pumpAndSettle();
+    expect(f.player.currentTrack?.id, tracks.first.id);
+    expect(find.byType(InputChip), findsNothing);
+    await tester.tap(author);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(InputChip, 'Yushee'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('full player shares the queue and commits a seek only on release',
       (tester) async {
     tester.view.physicalSize = const Size(390, 780);

@@ -75,6 +75,8 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
   bool _wasUpdating = false;
   bool _comparing = false;
+  Timer? _searchReview;
+  String _reviewQuery = '';
   @override
   void initState() {
     super.initState();
@@ -162,16 +164,27 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
 
   void _scheduleVersionCheck() => unawaited(_checkVersions());
 
-  Future<void> _checkVersions() async {
+  void _scheduleSearchReview(String value) {
+    _searchReview?.cancel();
+    final query = _reviewQuery = value.trim();
+    final recordings = _recordings;
+    if (query.isEmpty || recordings == null) return;
+    _searchReview = Timer(const Duration(milliseconds: 350), () async {
+      await recordings.stop();
+      if (_reviewQuery == query) await _checkVersions(query: query);
+    });
+  }
+
+  Future<void> _checkVersions({String query = ''}) async {
     try {
-      await _copies?.checkMissing();
+      if (query.isEmpty) await _copies?.checkMissing();
       final recordings = _recordings;
       if (recordings != null &&
           mounted &&
           !_comparing &&
           !_importer.busy &&
           !_updates.isBusy) {
-        await recordings.check();
+        await recordings.check(query: query);
       }
     } on Object catch (error) {
       widget.dependencies.diagnostics
@@ -181,6 +194,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
 
   @override
   void dispose() {
+    _searchReview?.cancel();
     if (_copies != null || _recordings != null) {
       _updates.removeListener(_checkAfterDownloads);
     }
@@ -244,6 +258,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
                 compareAudio: widget.dependencies.audioComparison == null
                     ? null
                     : _compareAudio,
+                onLibrarySearch: _scheduleSearchReview,
                 player: widget.dependencies.playerService,
                 playTrack: (track, visible) => widget.dependencies.playbackQueue
                     .playLibraryTrack(track: track, visibleTracks: visible),
@@ -265,6 +280,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
       LibraryVariantEvidence evidence) async {
     if (_comparing) return;
     _comparing = true;
+    _searchReview?.cancel();
     try {
       await _recordings?.stop();
       final comparison = widget.dependencies.audioComparison!;
@@ -279,6 +295,9 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
           searchQuery: query);
     } finally {
       _comparing = false;
+      if (mounted && _reviewQuery.isNotEmpty) {
+        _scheduleSearchReview(_reviewQuery);
+      }
     }
   }
 }
@@ -302,6 +321,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.playlists,
       this.trackEditor,
       this.queue,
+      this.onLibrarySearch,
       this.compareAudio});
   final AppearanceController? appearance;
   final AndroidExactCopies? copies;
@@ -318,6 +338,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
   final PlaylistRepository? playlists;
   final AndroidTrackEditor? trackEditor;
   final PlaybackQueueService? queue;
+  final ValueChanged<String>? onLibrarySearch;
   final Future<void> Function(BuildContext, String, LibraryVariantEvidence)?
       compareAudio;
   @override
@@ -518,6 +539,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
   void _clearSearch() {
     _search.clear();
     setState(() => _query = '');
+    widget.onLibrarySearch?.call('');
   }
 
   Future<void> _command(Future<void> Function() action) async {
@@ -652,6 +674,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     Navigator.of(context).popUntil((route) => route.isFirst);
     _setPlayerExpanded(false);
     _search.clear();
+    widget.onLibrarySearch?.call('');
     setState(() {
       _artist = artist;
       _query = '';
@@ -955,7 +978,10 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
       controller: _search,
       textInputAction: TextInputAction.search,
       onSubmitted: (_) => FocusScope.of(context).unfocus(),
-      onChanged: (value) => setState(() => _query = value),
+      onChanged: (value) {
+        setState(() => _query = value);
+        widget.onLibrarySearch?.call(value);
+      },
       decoration: InputDecoration(
         labelText: 'Поиск',
         hintText: 'Трек, исполнитель, альбом',

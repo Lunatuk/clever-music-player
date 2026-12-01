@@ -53,25 +53,20 @@ final class AudioFingerprint {
 enum RecordingSimilarity { inconclusive, belowThreshold, possible }
 
 Future<RecordingSimilarity> compareRecordingFingerprints(
-        AudioFingerprint first, AudioFingerprint second,
-        {bool strict = false}) =>
-    Isolate.run(() => _compare(first, second, strict));
+        AudioFingerprint first, AudioFingerprint second) =>
+    Isolate.run(() => _compare(first, second));
 
-RecordingSimilarity _compare(
-    AudioFingerprint first, AudioFingerprint second, bool strict) {
+RecordingSimilarity _compare(AudioFingerprint first, AudioFingerprint second) {
   const maxLag = 12;
   const minWords = 96;
   const wordsPerWindow = 160; // About 20 seconds of TEST2 output.
   final left = first.words, right = second.words;
   final shorter = left.length < right.length ? left.length : right.length;
   final longer = left.length > right.length ? left.length : right.length;
-  final minimumOverlap = strict ? 98 : 90;
-  final allowedErrors = strict ? 1 : 4;
-  final allowedWindowErrors = strict ? 2 : 6;
   if ((first.duration - second.duration).abs() >
-          Duration(milliseconds: strict ? 750 : 1500) ||
+          const Duration(milliseconds: 1500) ||
       shorter < minWords ||
-      shorter * 100 < longer * minimumOverlap) {
+      shorter * 10 < longer * 9) {
     return RecordingSimilarity.inconclusive;
   }
 
@@ -85,7 +80,7 @@ RecordingSimilarity _compare(
     final r = lag > 0 ? lag : 0;
     final lCount = left.length - l, rCount = right.length - r;
     final count = lCount < rCount ? lCount : rCount;
-    if (count < minWords || count * 100 < longer * minimumOverlap) continue;
+    if (count < minWords || count * 10 < longer * 9) continue;
 
     var totalErrors = 0;
     var weakestFailed = false;
@@ -103,13 +98,11 @@ RecordingSimilarity _compare(
         errors += _bitCount(left[l + i] ^ right[r + i]);
       }
       totalErrors += errors;
-      if (errors * 100 > (end - start) * 32 * allowedWindowErrors) {
-        weakestFailed = true;
-      }
+      if (errors * 100 > (end - start) * 32 * 6) weakestFailed = true;
     }
     if (useful) {
       comparable = true;
-      if (!weakestFailed && totalErrors * 100 <= count * 32 * allowedErrors) {
+      if (!weakestFailed && totalErrors * 100 <= count * 32 * 4) {
         return RecordingSimilarity.possible;
       }
     }

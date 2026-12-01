@@ -5,6 +5,7 @@ import '../domain/repositories/settings_repository.dart';
 import '../domain/repositories/track_repository.dart';
 import '../library/audio_comparison.dart';
 import '../library/library_scan_control.dart';
+import '../library/library_track_list.dart';
 import '../library/library_track_variants.dart';
 import '../library/recording_candidate_selection.dart';
 
@@ -13,7 +14,7 @@ final class AndroidRecordingVersions {
   AndroidRecordingVersions(
       this.tracks, this.variants, this.matches, this.comparison, this.settings);
 
-  static const _cacheKey = 'library.recording-review.v1';
+  static const _cacheKey = 'library.recording-review.v2';
   static const _cacheLimit = 1024;
   final TrackRepository tracks;
   final LibraryVariantRepository variants;
@@ -23,10 +24,10 @@ final class AndroidRecordingVersions {
   LibraryScanControl? _control;
   Future<void>? _pending;
 
-  Future<void> check() {
+  Future<void> check({String query = ''}) {
     if (_pending case final pending?) return pending;
     final control = _control = LibraryScanControl();
-    return _pending = _run(control).whenComplete(() {
+    return _pending = _run(control, query).whenComplete(() {
       _control = null;
       _pending = null;
     });
@@ -41,21 +42,28 @@ final class AndroidRecordingVersions {
     }
   }
 
-  Future<void> _run(LibraryScanControl control) async {
+  Future<void> _run(LibraryScanControl control, String query) async {
     final timer = Timer(const Duration(seconds: 40), control.cancel);
     try {
       final current = await tracks.watchAllTracks().first;
-      final pairs = automaticRecordingPairs(current).toList();
+      final pairs = automaticRecordingPairs(current)
+          .where((pair) =>
+              query.isEmpty ||
+              trackMatchesSearch(pair.$1, query) ||
+              trackMatchesSearch(pair.$2, query))
+          .toList();
       if (pairs.isEmpty || control.isCancellationRequested) return;
       final evidence = await variants.watchEvidence().first;
       final examined = await _readCache();
       final previousLength = examined.length;
       for (final (first, second) in pairs) {
         if (control.isCancellationRequested) break;
+        final firstIdentities = evidence.identities[first.id];
+        final secondIdentities = evidence.identities[second.id];
         if (evidence.audioMatches.containsKey(first.id) ||
             evidence.audioMatches.containsKey(second.id) ||
-            ((evidence.identities[first.id]?.isNotEmpty ?? false) &&
-                (evidence.identities[second.id]?.isNotEmpty ?? false))) {
+            (firstIdentities != null &&
+                (secondIdentities?.any(firstIdentities.contains) ?? false))) {
           continue;
         }
         try {

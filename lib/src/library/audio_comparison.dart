@@ -233,7 +233,7 @@ final class AudioComparisonService {
         : null;
   }
 
-  /// Automatic review accepts only the stricter whole-recording threshold.
+  /// Reviews a pair whose metadata already passed automatic selection.
   Future<({String? examined, AudioMatchProof? proof})> checkRecordingPair(
       Track first, Track second,
       {required LibraryScanControl control,
@@ -264,8 +264,7 @@ final class AudioComparisonService {
           revision: rightRevision);
       if (right == null) return skipped;
       final similarity = await compareRecordingFingerprints(
-          left.fingerprint, right.fingerprint,
-          strict: true);
+          left.fingerprint, right.fingerprint);
       control.throwIfCancelled();
       return (
         examined: key,

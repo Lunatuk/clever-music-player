@@ -69,14 +69,10 @@ Iterable<(Track, Track)> automaticRecordingPairs(Iterable<Track> tracks) sync* {
   final byTags = <(String, String), List<Track>>{};
   for (final track in withoutExactTrackCopies(tracks)) {
     final title = _normalize(track.title), artist = _normalize(track.artist);
-    final duration = track.duration;
     if (track.isMissing ||
         track.id == null ||
         title.isEmpty ||
-        artist.isEmpty ||
-        duration == null ||
-        duration < const Duration(seconds: 18) ||
-        duration > const Duration(minutes: 30)) {
+        artist.isEmpty) {
       continue;
     }
     (byTags[(title, artist)] ??= []).add(track);
@@ -89,8 +85,12 @@ Iterable<(Track, Track)> automaticRecordingPairs(Iterable<Track> tracks) sync* {
     if (album.isNotEmpty && otherAlbum.isNotEmpty && album != otherAlbum) {
       continue;
     }
-    if ((first.duration! - second.duration!).abs() >
-        const Duration(milliseconds: 750)) {
+    final left = first.duration, right = second.duration;
+    if (left != null &&
+        left > Duration.zero &&
+        right != null &&
+        right > Duration.zero &&
+        (left - right).abs() > _durationTolerance) {
       continue;
     }
     yield (first, second);

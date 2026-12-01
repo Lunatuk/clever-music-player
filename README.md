@@ -1,9 +1,9 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.26.2 (2093)**. Android checks
-compatible pairs of local files for a strong recording match. Both platforms
-let you confirm a suggested match and pick the best-tagged version by default.
-See the [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
+The current Android release is **0.26.3 (2094)**. It reviews matching-title
+and matching-artist pairs automatically and prioritizes the current search.
+The Windows release is **0.26.2 (2093)**. See the
+[manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
 Release 0.4.0: Android imports preserve embedded
 Yandex source IDs from MP3/M4A/FLAC comments, including existing folders on

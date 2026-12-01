@@ -20,14 +20,22 @@ final class AndroidArtistLink extends StatelessWidget {
   Widget build(BuildContext context) {
     final artist = track.artist?.trim();
     final label = Text(artistLabel(track),
-        style: style, maxLines: maxLines, overflow: TextOverflow.ellipsis);
+        style: style,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        textWidthBasis: TextWidthBasis.longestLine);
     if (artist == null || artist.isEmpty || onArtist == null) return label;
-    return Tooltip(
-      message: 'Треки исполнителя $artist',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(5),
-        onTap: () => onArtist!(artist),
-        child: label,
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      widthFactor: 1,
+      heightFactor: 1,
+      child: Tooltip(
+        message: 'Треки исполнителя $artist',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(5),
+          onTap: () => onArtist!(artist),
+          child: label,
+        ),
       ),
     );
   }

@@ -105,24 +105,14 @@ void main() {
     expect(reader.closed, isTrue);
   });
 
-  test('strict automatic matching rejects a merely similar recording',
-      () async {
-    final words = _words();
-    final original = _fingerprint(words);
-    final altered = _fingerprint([for (final word in words) word ^ 1]);
-    expect(await compareRecordingFingerprints(original, altered),
-        RecordingSimilarity.possible);
-    expect(await compareRecordingFingerprints(original, altered, strict: true),
-        RecordingSimilarity.belowThreshold);
-  });
-
-  test('Android groups re-encodes by sound and keeps both different recordings',
+  test('Android retries old negative matches and groups a compatible re-encode',
       () async {
     final database = AppDatabase(NativeDatabase.memory());
     addTearDown(database.close);
     final repo = DriftRepositories(database);
     final words = _words();
     final original = _fingerprint(words);
+    final reencoded = _fingerprint([for (final word in words) word ^ 1]);
     final other = _fingerprint([for (final word in words) word ^ 0xffffffff]);
     final first = track('content://test/document/00', '2high').copyWith(
         artist: 'Yushee',
@@ -132,9 +122,7 @@ void main() {
         year: 2022,
         metadataSource: MetadataSource.embeddedTags);
     final encoded = track('content://test/document/01', '2high').copyWith(
-        artist: first.artist,
-        duration: first.duration,
-        metadataSource: MetadataSource.embeddedTags);
+        artist: first.artist, metadataSource: MetadataSource.embeddedTags);
     final alternatives = [
       for (var i = 2; i < 4; i++)
         encoded.copyWith(
@@ -146,18 +134,25 @@ void main() {
     }
     Future<String?> revision(AudioSourceReference source) async =>
         audioRevisionKey([source.storageValue]);
+    final priorRevisions = [
+      (await revision(first.source))!,
+      (await revision(encoded.source))!
+    ]..sort();
+    await repo.settings.writeString('library.recording-review.v1',
+        '["2:${audioRevisionKey(priorRevisions)}"]');
     final variants = DriftLibraryVariantRepository(database, repo.settings,
         revisionReader: revision);
     var fingerprintReads = 0;
     final service = AudioComparisonService(
         (_) async => _CandidateReader((source, _) async {
               fingerprintReads++;
-              return source == alternatives.last.source ? other : original;
+              if (source == alternatives.last.source) return other;
+              return source == encoded.source ? reencoded : original;
             }),
         revisionReader: revision);
     final check = AndroidRecordingVersions(
         repo.tracks, variants, variants, service, repo.settings);
-    await check.check();
+    await check.check(query: '2high');
     final all = await repo.tracks.listTracks();
     final evidence = await variants.watchEvidence().first;
     final view = buildLibraryTrackView(
@@ -173,6 +168,8 @@ void main() {
     final group = view.versions[first.filePath]!;
     expect(group.tracks.map((track) => track.filePath),
         [first.filePath, encoded.filePath]);
+    expect(fingerprintReads, 2);
+    await check.check();
     expect(fingerprintReads, 4);
     await check.check();
     expect(fingerprintReads, 4);
