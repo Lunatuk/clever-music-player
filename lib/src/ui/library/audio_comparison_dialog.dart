@@ -166,6 +166,8 @@ class _AudioComparisonDialogState extends State<_AudioComparisonDialog> {
         AudioMatchSaveResult.changed => 'Файлы изменились. Сравни их ещё раз.',
         AudioMatchSaveResult.releaseConflict =>
           'Совпадение звука. Сведения о релизах требуют отдельных строк.',
+        AudioMatchSaveResult.groupConflict =>
+          'Один из файлов уже связан с другой версией.',
       };
     } on Object {
       message = 'Не удалось сохранить совпадение. Попробуй ещё раз.';
@@ -213,8 +215,9 @@ class _AudioComparisonDialogState extends State<_AudioComparisonDialog> {
         switch (_result) {
           AudioComparisonResult.equal => 'Звук совпадает',
           AudioComparisonResult.different => 'Звук различается',
-          AudioComparisonResult.possiblySameRecording =>
-            'Возможно, та же запись. Подсказка по сходству звучания.',
+          AudioComparisonResult.possiblySameRecording => readyToSave
+              ? 'Возможно, та же запись. Если это версии одного трека, их можно сгруппировать.'
+              : 'Возможно, та же запись. Подсказка по сходству звучания.',
           AudioComparisonResult.unreadable =>
             'Не удалось сравнить файлы. Проверь доступ к ним и формат.',
           AudioComparisonResult.cancelled => 'Сравнение остановлено',

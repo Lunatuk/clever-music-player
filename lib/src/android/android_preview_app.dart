@@ -34,6 +34,7 @@ import 'android_import_metadata_cache.dart';
 import 'android_download_storage_controller.dart';
 import 'android_exact_copies.dart';
 import 'android_exact_copies_screen.dart';
+import 'android_recording_versions.dart';
 import 'android_media_check_controller.dart';
 import 'audio_documents.dart';
 import 'android_media_controls.dart';
@@ -69,9 +70,11 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final AppearanceController _appearance;
   late final AndroidTrackEditor _trackEditor;
   late final AndroidExactCopies? _copies;
+  late final AndroidRecordingVersions? _recordings;
   late final _updates = widget.dependencies.yandexUpdate;
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
   bool _wasUpdating = false;
+  bool _comparing = false;
   @override
   void initState() {
     super.initState();
@@ -82,7 +85,14 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
             hashes: tracks as ObservedTrackHashRepository,
             probe: AndroidSourceFingerprintProbe())
         : null;
-    if (_copies != null) {
+    final comparison = widget.dependencies.audioComparison;
+    final variants = widget.dependencies.libraryVariants;
+    final matches = widget.dependencies.audioMatches;
+    _recordings = comparison != null && variants != null && matches != null
+        ? AndroidRecordingVersions(tracks, variants, matches, comparison,
+            widget.dependencies.repositories.settings)
+        : null;
+    if (_copies != null || _recordings != null) {
       _updates.addListener(_checkAfterDownloads);
     }
     _trackEditor = AndroidTrackEditor(
@@ -124,7 +134,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
     unawaited(_downloadStorage.initialize());
     unawaited(_bookmarks
         .initialize()
-        .then((_) async => await _copies?.checkMissing())
+        .then((_) => _checkVersions())
         .catchError((Object error, StackTrace stack) {
       widget.dependencies.diagnostics
           .record(DiagnosticEvent.libraryOperationFailed, error: error);
@@ -137,21 +147,41 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
         metadataCache:
             DriftAndroidImportMetadataCache(widget.dependencies.database),
         diagnostics: widget.dependencies.diagnostics,
-        onImportCompleted: () => unawaited(_copies?.checkMissing()),
+        onImportCompleted: _scheduleVersionCheck,
         bookmarks: _bookmarks);
   }
 
   void _checkAfterDownloads() {
     final finished = _wasUpdating && !_updates.isBusy;
+    if (!_wasUpdating && _updates.isBusy) unawaited(_recordings?.stop());
     _wasUpdating = _updates.isBusy;
     if (finished && (_updates.result?.completed ?? 0) > 0) {
-      unawaited(_copies?.checkMissing());
+      _scheduleVersionCheck();
+    }
+  }
+
+  void _scheduleVersionCheck() => unawaited(_checkVersions());
+
+  Future<void> _checkVersions() async {
+    try {
+      await _copies?.checkMissing();
+      final recordings = _recordings;
+      if (recordings != null &&
+          mounted &&
+          !_comparing &&
+          !_importer.busy &&
+          !_updates.isBusy) {
+        await recordings.check();
+      }
+    } on Object catch (error) {
+      widget.dependencies.diagnostics
+          .record(DiagnosticEvent.libraryOperationFailed, error: error);
     }
   }
 
   @override
   void dispose() {
-    if (_copies != null) {
+    if (_copies != null || _recordings != null) {
       _updates.removeListener(_checkAfterDownloads);
     }
     // Stop accepting appearance edits immediately. Let import/native shutdown
@@ -160,12 +190,15 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
     appearanceClosing.ignore();
     final copiesClosing = _copies?.close();
     copiesClosing?.ignore();
+    final recordingClosing = _recordings?.stop();
+    recordingClosing?.ignore();
     unawaited(finishCleanup([
       _importer.close,
       _downloadStorage.close,
       _bookmarks.close,
       _mediaCheck.close,
       () async => await copiesClosing,
+      () async => await recordingClosing,
       () async => _importer.dispose(),
       () async => _bookmarks.dispose(),
       () async => _downloadStorage.dispose(),
@@ -230,16 +263,23 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
 
   Future<void> _compareAudio(BuildContext context, String query,
       LibraryVariantEvidence evidence) async {
-    final comparison = widget.dependencies.audioComparison!;
-    final tracks =
-        await widget.dependencies.repositories.tracks.watchAllTracks().first;
-    if (!context.mounted) return;
-    await showAudioComparisonDialog(context,
-        tracks: tracks,
-        comparison: comparison,
-        matches: widget.dependencies.audioMatches,
-        evidence: evidence,
-        searchQuery: query);
+    if (_comparing) return;
+    _comparing = true;
+    try {
+      await _recordings?.stop();
+      final comparison = widget.dependencies.audioComparison!;
+      final tracks =
+          await widget.dependencies.repositories.tracks.watchAllTracks().first;
+      if (!context.mounted) return;
+      await showAudioComparisonDialog(context,
+          tracks: tracks,
+          comparison: comparison,
+          matches: widget.dependencies.audioMatches,
+          evidence: evidence,
+          searchQuery: query);
+    } finally {
+      _comparing = false;
+    }
   }
 }
 

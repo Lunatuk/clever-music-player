@@ -16,7 +16,7 @@ typedef LibraryVariantQuality = ({String codec, String profile});
 const audioMatchSettingPrefix = 'library.audio-match.v1.';
 String audioMatchSettingKey(int trackId) => '$audioMatchSettingPrefix$trackId';
 
-enum AudioMatchSaveResult { saved, changed, releaseConflict }
+enum AudioMatchSaveResult { saved, changed, releaseConflict, groupConflict }
 
 abstract interface class AudioMatchRepository {
   Future<AudioMatchSaveResult> rememberAudioMatch(AudioMatchProof proof);

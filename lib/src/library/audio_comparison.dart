@@ -46,10 +46,12 @@ enum AudioComparisonResult {
 
 final class AudioMatchProof {
   const AudioMatchProof._(this.first, this.second, this.key, this.firstRevision,
-      this.secondRevision);
+      this.secondRevision,
+      {this.automatic = false});
 
   final Track first, second;
   final String key, firstRevision, secondRevision;
+  final bool automatic;
 }
 
 String audioRevisionKey(List<Object> fields) =>
@@ -59,7 +61,14 @@ final _revisionPattern = RegExp(r'^[0-9a-f]{64}$');
 bool isAudioRevisionKey(String key) => _revisionPattern.stringMatch(key) == key;
 
 final _pcmKeyPattern = RegExp(r'^1:[0-9]{4,6}:[12]:[0-9a-f]{64}$');
-bool isAudioMatchKey(String key) => _pcmKeyPattern.stringMatch(key) == key;
+final _recordingKeyPattern = RegExp(r'^2:[0-9a-f]{64}$');
+bool isRecordingMatchKey(String key) =>
+    _recordingKeyPattern.stringMatch(key) == key;
+bool isAudioMatchKey(String key) =>
+    _pcmKeyPattern.stringMatch(key) == key || isRecordingMatchKey(key);
+
+String _recordingKey(String first, String second) =>
+    '2:${audioRevisionKey([first, second]..sort())}';
 
 Future<String?> readDesktopAudioRevision(AudioSourceReference source) async {
   if (source is! FileAudioSource) return null;
@@ -201,9 +210,10 @@ final class AudioComparisonService {
 
   Future<({AudioFingerprint fingerprint, String revision})?>
       _readCurrentFingerprint(AudioFingerprintReader reader,
-          AudioSourceReference source, LibraryScanControl control) async {
+          AudioSourceReference source, LibraryScanControl control,
+          {String? revision}) async {
     control.throwIfCancelled();
-    final before = await tryAudioRevision(revisionReader, source);
+    final before = revision ?? await tryAudioRevision(revisionReader, source);
     control.throwIfCancelled();
     if (before == null) return null;
     AudioFingerprint? fingerprint;
@@ -221,6 +231,52 @@ final class AudioComparisonService {
     return before == after
         ? (fingerprint: fingerprint, revision: before)
         : null;
+  }
+
+  /// Automatic review accepts only the stricter whole-recording threshold.
+  Future<({String? examined, AudioMatchProof? proof})> checkRecordingPair(
+      Track first, Track second,
+      {required LibraryScanControl control,
+      required Set<String> examined}) async {
+    const skipped = (examined: null, proof: null);
+    control.throwIfCancelled();
+    if (first.id == null || second.id == null || first.id == second.id) {
+      return skipped;
+    }
+    final leftRevision = await tryAudioRevision(revisionReader, first.source);
+    control.throwIfCancelled();
+    final rightRevision = await tryAudioRevision(revisionReader, second.source);
+    control.throwIfCancelled();
+    if (leftRevision == null || rightRevision == null) return skipped;
+    final key = _recordingKey(leftRevision, rightRevision);
+    if (examined.contains(key)) return skipped;
+
+    final reader = await _open(control);
+    try {
+      if (reader is! AudioFingerprintReader) return skipped;
+      final fingerprints = reader as AudioFingerprintReader;
+      final left = await _readCurrentFingerprint(
+          fingerprints, first.source, control,
+          revision: leftRevision);
+      if (left == null) return skipped;
+      final right = await _readCurrentFingerprint(
+          fingerprints, second.source, control,
+          revision: rightRevision);
+      if (right == null) return skipped;
+      final similarity = await compareRecordingFingerprints(
+          left.fingerprint, right.fingerprint,
+          strict: true);
+      control.throwIfCancelled();
+      return (
+        examined: key,
+        proof: similarity == RecordingSimilarity.possible
+            ? AudioMatchProof._(first, second, key, leftRevision, rightRevision,
+                automatic: true)
+            : null,
+      );
+    } finally {
+      await reader.close();
+    }
   }
 
   Future<AudioComparison> compareWithProof(Track first, Track second,
@@ -285,7 +341,15 @@ final class AudioComparisonService {
           if (possiblySame) {
             return (
               result: AudioComparisonResult.possiblySameRecording,
-              proof: null
+              proof:
+                  first.id != null && second.id != null && first.id != second.id
+                      ? AudioMatchProof._(
+                          first,
+                          second,
+                          _recordingKey(leftRevision, rightRevision),
+                          leftRevision,
+                          rightRevision)
+                      : null
             );
           }
         }

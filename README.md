@@ -1,10 +1,9 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.26.1 (2092)**. Android checks
-exact copies automatically, smooths Wave's response to the recording, and
-keeps playing during notification ducking. Track metadata coverage is shown
-when comparing tracks or versions. See the [manual checks](docs/MANUAL_CHECKS.md)
-and [roadmap](docs/ROADMAP.md).
+The current Android and Windows release is **0.26.2 (2093)**. Android checks
+compatible pairs of local files for a strong recording match. Both platforms
+let you confirm a suggested match and pick the best-tagged version by default.
+See the [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
 Release 0.4.0: Android imports preserve embedded
 Yandex source IDs from MP3/M4A/FLAC comments, including existing folders on

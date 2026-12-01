@@ -23,6 +23,7 @@ final class DriftLibraryVariantRepository
 
   static const _preferencePrefix = 'library.preferred-version.v1.';
   static const _audioPreferencePrefix = '${_preferencePrefix}local_pcm.';
+  static const _dismissedRecordingPrefix = 'library.dismissed-recording.v1.';
   final AppDatabase _database;
   final SettingsRepository _settings;
   final AudioRevisionReader? revisionReader;
@@ -210,7 +211,27 @@ final class DriftLibraryVariantRepository
               track.filePath == proof.second.filePath)) {
         return AudioMatchSaveResult.changed;
       }
-      final evidence = _fromRows(await _evidence().get(), validated);
+      if (proof.automatic &&
+          await _settings
+                  .readString('$_dismissedRecordingPrefix${proof.key}') !=
+              null) {
+        return AudioMatchSaveResult.groupConflict;
+      }
+      final rows = await _evidence().get();
+      for (final row in rows) {
+        final match = _storedMatch(row);
+        if (match == null ||
+            match.key == proof.key ||
+            (!isRecordingMatchKey(match.key) &&
+                !isRecordingMatchKey(proof.key))) {
+          continue;
+        }
+        if ((match.id == firstId && match.revision == proof.firstRevision) ||
+            (match.id == secondId && match.revision == proof.secondRevision)) {
+          return AudioMatchSaveResult.groupConflict;
+        }
+      }
+      final evidence = _fromRows(rows, validated);
       final merged = LibraryVariantEvidence(
         identities: evidence.identities,
         audioMatches: {
@@ -241,14 +262,23 @@ final class DriftLibraryVariantRepository
   @override
   Future<void> forgetAudioMatches(Map<int, String> matches) =>
       _database.batch((batch) {
+        final dismissed = <String>{};
         for (final entry in matches.entries) {
           if (!isAudioMatchKey(entry.value)) continue;
+          if (isRecordingMatchKey(entry.value)) dismissed.add(entry.value);
           batch.deleteWhere(
               _database.appSettings,
               (table) =>
                   table.key.equals(audioMatchSettingKey(entry.key)) &
                   table.value.like('${entry.value}|%'));
         }
+        batch.insertAllOnConflictUpdate(_database.appSettings, [
+          for (final key in dismissed)
+            AppSettingsCompanion.insert(
+                key: '$_dismissedRecordingPrefix$key',
+                value: '1',
+                updatedAt: DateTime.now()),
+        ]);
       });
 
   @override

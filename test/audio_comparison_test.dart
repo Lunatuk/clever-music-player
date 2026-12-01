@@ -2,16 +2,22 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:clever_music_player/src/android/android_recording_versions.dart';
+import 'package:clever_music_player/src/data/drift/app_database.dart';
+import 'package:clever_music_player/src/data/repositories/drift_library_variant_repository.dart';
+import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
 import 'package:clever_music_player/src/domain/models/models.dart';
 import 'package:clever_music_player/src/library/audio_comparison.dart';
 import 'package:clever_music_player/src/library/audio_fingerprint.dart';
 import 'package:clever_music_player/src/library/library_scan_control.dart';
+import 'package:clever_music_player/src/library/library_track_list.dart';
 import 'package:clever_music_player/src/library/library_track_variants.dart';
 import 'package:clever_music_player/src/library/recording_candidate_selection.dart';
 import 'package:clever_music_player/src/library_sync/bundled_media_helper.dart';
 import 'package:clever_music_player/src/library_sync/downloaded_audio_metadata.dart';
 import 'package:clever_music_player/src/library_sync/downloaded_audio_validation.dart';
 import 'package:clever_music_player/src/ui/library/audio_comparison_dialog.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -84,7 +90,8 @@ void main() {
     expect(comparison.proof, isNull);
   });
 
-  test('a whole-recording match is a hint and grants no exact proof', () async {
+  test('a whole-recording hint can be confirmed without claiming PCM equality',
+      () async {
     final words = _words();
     final other = _fingerprint([0, 1, 2, 3, 4, ...words.take(475)]);
     final reader = _FingerprintReader(_fingerprint(words), other);
@@ -93,8 +100,91 @@ void main() {
         .compareWithProof(first.copyWith(id: 1), second.copyWith(id: 2),
             control: LibraryScanControl());
     expect(comparison.result, AudioComparisonResult.possiblySameRecording);
-    expect(comparison.proof, isNull);
+    expect(comparison.proof?.automatic, isFalse);
+    expect(isRecordingMatchKey(comparison.proof!.key), isTrue);
     expect(reader.closed, isTrue);
+  });
+
+  test('strict automatic matching rejects a merely similar recording',
+      () async {
+    final words = _words();
+    final original = _fingerprint(words);
+    final altered = _fingerprint([for (final word in words) word ^ 1]);
+    expect(await compareRecordingFingerprints(original, altered),
+        RecordingSimilarity.possible);
+    expect(await compareRecordingFingerprints(original, altered, strict: true),
+        RecordingSimilarity.belowThreshold);
+  });
+
+  test('Android groups re-encodes by sound and keeps both different recordings',
+      () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repo = DriftRepositories(database);
+    final words = _words();
+    final original = _fingerprint(words);
+    final other = _fingerprint([for (final word in words) word ^ 0xffffffff]);
+    final first = track('content://test/document/00', '2high').copyWith(
+        artist: 'Yushee',
+        duration: const Duration(seconds: 62),
+        album: '2high',
+        albumArtist: 'Yushee',
+        year: 2022,
+        metadataSource: MetadataSource.embeddedTags);
+    final encoded = track('content://test/document/01', '2high').copyWith(
+        artist: first.artist,
+        duration: first.duration,
+        metadataSource: MetadataSource.embeddedTags);
+    final alternatives = [
+      for (var i = 2; i < 4; i++)
+        encoded.copyWith(
+            filePath: 'content://test/document/0$i', title: 'Different')
+    ];
+    // Insert the sparse version first so ID precedence would give the wrong result.
+    for (final file in [encoded, first, ...alternatives]) {
+      await repo.tracks.upsertTrack(file);
+    }
+    Future<String?> revision(AudioSourceReference source) async =>
+        audioRevisionKey([source.storageValue]);
+    final variants = DriftLibraryVariantRepository(database, repo.settings,
+        revisionReader: revision);
+    var fingerprintReads = 0;
+    final service = AudioComparisonService(
+        (_) async => _CandidateReader((source, _) async {
+              fingerprintReads++;
+              return source == alternatives.last.source ? other : original;
+            }),
+        revisionReader: revision);
+    final check = AndroidRecordingVersions(
+        repo.tracks, variants, variants, service, repo.settings);
+    await check.check();
+    final all = await repo.tracks.listTracks();
+    final evidence = await variants.watchEvidence().first;
+    final view = buildLibraryTrackView(
+        tracks: all,
+        searchQuery: '',
+        showMissingTracks: false,
+        sortOption: LibraryTrackSortOption.title,
+        evidence: evidence);
+    expect(
+        view.tracks.map((track) => track.filePath),
+        unorderedEquals(
+            [first.filePath, ...alternatives.map((track) => track.filePath)]));
+    final group = view.versions[first.filePath]!;
+    expect(group.tracks.map((track) => track.filePath),
+        [first.filePath, encoded.filePath]);
+    expect(fingerprintReads, 4);
+    await check.check();
+    expect(fingerprintReads, 4);
+
+    final proof = (await service.checkRecordingPair(
+            group.tracks.first, group.tracks.last,
+            control: LibraryScanControl(), examined: {}))
+        .proof!;
+    await variants.forgetAudioMatches(group.audioMatches);
+    expect(await variants.rememberAudioMatch(proof),
+        AudioMatchSaveResult.groupConflict);
+    expect((await variants.watchEvidence().first).audioMatches, isEmpty);
   });
 
   test('a change during fingerprinting discards the result', () async {
@@ -351,38 +441,56 @@ void main() {
     expect(find.text('Сгруппировать версии'), findsNothing);
   });
 
-  testWidgets('the dialog saves only after a confirmed audio match',
-      (tester) async {
-    final matches = _Matches();
-    final service = AudioComparisonService(
-        (_) async => _Reader((_, __) async => equalPcm),
-        revisionReader: (_) async => 'a' * 64);
-    await tester.pumpWidget(MaterialApp(
-      home: Builder(
-          builder: (context) => Scaffold(
-                  body: TextButton(
-                onPressed: () => showAudioComparisonDialog(context,
-                    comparison: service,
-                    tracks: [first.copyWith(id: 1), second.copyWith(id: 2)],
-                    matches: matches),
-                child: const Text('Открыть'),
-              ))),
-    ));
-    await tester.tap(find.text('Открыть'));
-    await tester.pumpAndSettle();
-    expect(find.text('Сгруппировать версии'), findsNothing);
-    await tester.tap(find.text('First'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Second'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Сравнить'));
-    await tester.pumpAndSettle();
-    expect(matches.proof, isNull);
-    await tester.tap(find.text('Сгруппировать версии'));
-    await tester.pumpAndSettle();
-    expect(find.text('Совпадение сохранено в медиатеке'), findsOneWidget);
-    expect(matches.proof?.key, '1:48000:2:${equalPcm.digest}');
-  });
+  for (final approximate in [false, true]) {
+    testWidgets(
+        'the dialog saves after confirmation (approximate: $approximate)',
+        (tester) async {
+      final matches = _Matches();
+      final service = AudioComparisonService(
+          (_) async => approximate
+              ? _FingerprintReader(
+                  _fingerprint(_words()), _fingerprint(_words()))
+              : _Reader((_, __) async => equalPcm),
+          revisionReader: (_) async => 'a' * 64);
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (context) => Scaffold(
+                    body: TextButton(
+                  onPressed: () => showAudioComparisonDialog(context,
+                      comparison: service,
+                      tracks: [first.copyWith(id: 1), second.copyWith(id: 2)],
+                      matches: matches),
+                  child: const Text('Открыть'),
+                ))),
+      ));
+      await tester.tap(find.text('Открыть'));
+      await tester.pumpAndSettle();
+      expect(find.text('Сгруппировать версии'), findsNothing);
+      await tester.tap(find.text('First'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Second'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Сравнить'));
+      final group = find.text('Сгруппировать версии');
+      for (var tick = 0;
+          approximate && group.evaluate().isEmpty && tick < 50;
+          tick++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(matches.proof, isNull);
+      await tester.tap(group);
+      await tester.pumpAndSettle();
+      expect(find.text('Совпадение сохранено в медиатеке'), findsOneWidget);
+      if (approximate) {
+        expect(isRecordingMatchKey(matches.proof!.key), isTrue);
+      } else {
+        expect(matches.proof?.key, '1:48000:2:${equalPcm.digest}');
+      }
+    });
+  }
 
   final helperPath = Platform.environment['CMP_TEST_MEDIA_HELPER'];
   for (final extension in ['mp3', 'm4a', 'flac']) {

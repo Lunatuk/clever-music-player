@@ -63,3 +63,36 @@ List<Track> selectRecordingCandidates(Track reference, Iterable<Track> tracks,
   );
   return selected.where((track) => !identical(track, reference)).toList();
 }
+
+/// Only unambiguous pairs with matching title and artist reach the decoder.
+Iterable<(Track, Track)> automaticRecordingPairs(Iterable<Track> tracks) sync* {
+  final byTags = <(String, String), List<Track>>{};
+  for (final track in withoutExactTrackCopies(tracks)) {
+    final title = _normalize(track.title), artist = _normalize(track.artist);
+    final duration = track.duration;
+    if (track.isMissing ||
+        track.id == null ||
+        title.isEmpty ||
+        artist.isEmpty ||
+        duration == null ||
+        duration < const Duration(seconds: 18) ||
+        duration > const Duration(minutes: 30)) {
+      continue;
+    }
+    (byTags[(title, artist)] ??= []).add(track);
+  }
+  for (final group in byTags.values) {
+    if (group.length != 2) continue;
+    final first = group.first, second = group.last;
+    final album = _normalize(first.album),
+        otherAlbum = _normalize(second.album);
+    if (album.isNotEmpty && otherAlbum.isNotEmpty && album != otherAlbum) {
+      continue;
+    }
+    if ((first.duration! - second.duration!).abs() >
+        const Duration(milliseconds: 750)) {
+      continue;
+    }
+    yield (first, second);
+  }
+}
