@@ -37,10 +37,20 @@ final class AndroidExactCopies extends ChangeNotifier {
   }
 
   Future<void> check() {
+    return _start(onlyMissing: false);
+  }
+
+  Future<void> checkMissing() async {
+    await _operation;
+    await _start(onlyMissing: true);
+  }
+
+  Future<void> _start({required bool onlyMissing}) {
     if (_closed || busy) return Future.value();
     final control = LibraryScanControl();
     _control = control;
-    return _operation = Future<void>.microtask(() => _run(control));
+    return _operation =
+        Future<void>.microtask(() => _run(control, onlyMissing: onlyMissing));
   }
 
   void cancel() => _control?.cancel();
@@ -56,7 +66,8 @@ final class AndroidExactCopies extends ChangeNotifier {
     await probe.close();
   }
 
-  Future<void> _run(LibraryScanControl control) async {
+  Future<void> _run(LibraryScanControl control,
+      {required bool onlyMissing}) async {
     _total = _processed = 0;
     _message = null;
     final proofs = <({Track observed, String? hash})>[];
@@ -64,7 +75,14 @@ final class AndroidExactCopies extends ChangeNotifier {
     final watch = Stopwatch()..start();
     _notify();
     try {
-      final tracks = await _candidates(control);
+      final candidates = await _candidates(control);
+      final tracks = onlyMissing
+          ? candidates
+              .where((track) =>
+                  FileContentIdentity.tryParse(track.contentHash)?.sizeBytes !=
+                  track.fileSizeBytes)
+              .toList(growable: false)
+          : candidates;
       _total = tracks.length;
       _notify();
       for (final track in tracks) {
@@ -103,9 +121,11 @@ final class AndroidExactCopies extends ChangeNotifier {
       if (proofs.isNotEmpty) await hashes.updateObservedHashes(proofs);
       final prefix =
           control.isCancellationRequested ? 'Проверка остановлена. ' : '';
-      _message = '$prefix'
-          'Проверено файлов: ${_processed - unread}.'
-          '${unread == 0 ? '' : ' Не удалось проверить: $unread.'}';
+      if (!onlyMissing || _processed > 0 || control.isCancellationRequested) {
+        _message = '$prefix'
+            'Проверено файлов: ${_processed - unread}.'
+            '${unread == 0 ? '' : ' Не удалось проверить: $unread.'}';
+      }
     } on Object {
       _message = 'Не удалось завершить проверку копий.';
     } finally {

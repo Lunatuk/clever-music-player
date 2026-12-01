@@ -732,6 +732,7 @@ void main() {
     final button = find.byTooltip('Варианты трека (2)');
     await tester.tap(button);
     await tester.pumpAndSettle();
+    expect(find.byTooltip(RegExp('Сведения в карточке:')), findsNWidgets(2));
     Finder sparseAction(String tooltip) => find.descendant(
           of: find.ancestor(
               of: find.text('Sparse'), matching: find.byType(ListTile)),
@@ -756,8 +757,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets(
-      'phone shows card coverage and can sort without legacy confidence priority',
+  testWidgets('phone hides coverage on library rows and in the sort menu',
       (tester) async {
     final f = _Fixture();
     addTearDown(f.close);
@@ -775,15 +775,16 @@ void main() {
         filePath: 'content://test/document/rich');
     await tester.pumpWidget(f.app(library: [rich, sparse]));
     await tester.pumpAndSettle();
-    expect(find.text('6/7'), findsOneWidget);
-    expect(find.byTooltip(RegExp('Сведения в карточке: 6/7')), findsOneWidget);
+    expect(find.text('6/7'), findsNothing);
+    expect(find.byTooltip(RegExp('Сведения в карточке:')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('android-library-sort')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Полнота сведений (сначала неполные)'));
+    expect(find.text('Полнота сведений (сначала неполные)'), findsNothing);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sparse'));
     await tester.pumpAndSettle();
-    expect(f.lastContext!.map((t) => t.id), [1, 2]);
+    expect(f.lastContext!.map((t) => t.id), [2, 1]);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

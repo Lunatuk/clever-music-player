@@ -55,15 +55,19 @@ Future<void> showTrackVariantsDialog(
               contentPadding: EdgeInsets.zero,
               title: Text(track.displayTitle,
                   maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                  [
-                    buildTrackMetadataSubtitle(track),
-                    if (file.isNotEmpty) file,
-                    if (track.isMissing) 'Файл недоступен',
-                    if (current && !preferred) 'Выбрано автоматически',
-                  ].join('\n'),
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis),
+              subtitle: Tooltip(
+                message: buildMetadataCompletenessTooltip(track),
+                child: Text(
+                    [
+                      buildTrackMetadataSubtitle(track,
+                          includeMetadataDetails: true),
+                      if (file.isNotEmpty) file,
+                      if (track.isMissing) 'Файл недоступен',
+                      if (current && !preferred) 'Выбрано автоматически',
+                    ].join('\n'),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis),
+              ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

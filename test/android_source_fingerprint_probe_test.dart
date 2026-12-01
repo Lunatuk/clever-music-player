@@ -145,4 +145,28 @@ void main() {
         {'requestId': call.arguments['requestId'], 'status': 'missing'};
     expect((await read()).status, SourceFingerprintStatus.missing);
   });
+
+  test('copy checks and downloads share the native fingerprint reader',
+      () async {
+    final download = AndroidSourceFingerprintProbe(channel: channel);
+    addTearDown(download.close);
+    final firstReply = Completer<Object?>();
+    handler = (call) => calls.length == 1
+        ? firstReply.future
+        : Future.value(
+            {'requestId': call.arguments['requestId'], 'status': 'missing'});
+    final checking = read();
+    final publication = download.fingerprint(source,
+        expectedSize: 3, control: LibraryScanControl());
+    expect(calls, hasLength(1));
+    firstReply.complete({
+      'requestId': calls.single.arguments['requestId'],
+      'status': 'fingerprinted',
+      'sizeBytes': 3,
+      'digest': abcHash,
+    });
+    expect((await checking).digest, abcHash);
+    expect((await publication).status, SourceFingerprintStatus.missing);
+    expect(calls, hasLength(2));
+  });
 }

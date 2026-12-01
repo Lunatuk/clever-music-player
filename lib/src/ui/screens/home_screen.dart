@@ -1897,26 +1897,29 @@ final class _TrackListControls extends StatelessWidget {
           ),
           items: [
             for (final option in LibraryTrackSortOption.values)
-              DropdownMenuItem(
-                value: option,
-                child: Text(
-                  option.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-          ],
-          selectedItemBuilder: (context) {
-            return [
-              for (final option in LibraryTrackSortOption.values)
-                Align(
-                  alignment: Alignment.centerLeft,
+              if (option != LibraryTrackSortOption.metadataCompletenessLowFirst)
+                DropdownMenuItem(
+                  value: option,
                   child: Text(
                     option.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+          ],
+          selectedItemBuilder: (context) {
+            return [
+              for (final option in LibraryTrackSortOption.values)
+                if (option !=
+                    LibraryTrackSortOption.metadataCompletenessLowFirst)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
             ];
           },
           onChanged: (option) {
@@ -4549,17 +4552,14 @@ final class _TrackListTile extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Tooltip(
-                      message: buildMetadataCompletenessTooltip(track),
-                      child: Text(
-                        isPrototype ? ' ' : subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: isMissing
-                              ? colorScheme.error
-                              : colorScheme.onSurfaceVariant,
-                        ),
+                    Text(
+                      isPrototype ? ' ' : subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: isMissing
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],

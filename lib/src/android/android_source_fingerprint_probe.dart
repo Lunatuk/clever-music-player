@@ -13,9 +13,9 @@ final class AndroidSourceFingerprintProbe implements SourceFingerprintProbe {
             const MethodChannel(
                 'dev.lunatuk.clever_music_player/audio_fingerprint');
   final MethodChannel _channel;
-  // Downloads and the library check use different probes on the same engine.
-  // A rejected concurrent read must never cancel the other probe's request.
+  // The library and downloader share a single reader on the Flutter engine.
   static int _nextRequestId = 0;
+  static Future<void>? _lastRead;
   bool _closed = false;
   Completer<void>? _active;
   LibraryScanControl? _control;
@@ -37,6 +37,25 @@ final class AndroidSourceFingerprintProbe implements SourceFingerprintProbe {
     final done = Completer<void>();
     _active = done;
     _control = control;
+    final previous = _lastRead;
+    _lastRead = done.future;
+    try {
+      if (previous != null) await previous;
+      if (control.isCancellationRequested) {
+        return SourceFingerprintResult.failure(
+            SourceFingerprintStatus.cancelled);
+      }
+      return await _read(source, expectedSize, control);
+    } finally {
+      _control = null;
+      _active = null;
+      if (identical(_lastRead, done.future)) _lastRead = null;
+      done.complete();
+    }
+  }
+
+  Future<SourceFingerprintResult> _read(ContentUriAudioSource source,
+      int expectedSize, LibraryScanControl control) async {
     _nextRequestId = _nextRequestId == 0x7fffffff ? 1 : _nextRequestId + 1;
     final id = _nextRequestId;
     // Send the read first so a cancellation cannot arrive before admission.
@@ -77,9 +96,6 @@ final class AndroidSourceFingerprintProbe implements SourceFingerprintProbe {
       return SourceFingerprintResult.failure(status);
     } finally {
       control.removeCancellationListener(cancel);
-      _control = null;
-      _active = null;
-      done.complete();
     }
   }
 

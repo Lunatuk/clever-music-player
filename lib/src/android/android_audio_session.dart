@@ -10,17 +10,19 @@ abstract interface class AndroidAudioSession {
 /// One interruption policy for the logical player, including both fade decks.
 /// Playback resumes explicitly through Play; interruption endings never start it.
 final class PluginAndroidAudioSession implements AndroidAudioSession {
+  PluginAndroidAudioSession({AudioSession? session}) : _session = session;
+
   AudioSession? _session;
   @override
   Future<void> configure() async {
-    final session = _session = await AudioSession.instance;
+    final session = _session ??= await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music()
-        .copyWith(androidWillPauseWhenDucked: true));
+        .copyWith(androidWillPauseWhenDucked: false));
   }
 
   @override
   Stream<void> get interruptions => _session!.interruptionEventStream
-      .where((event) => event.begin)
+      .where((event) => event.begin && event.type != AudioInterruptionType.duck)
       .map((_) {});
   @override
   Stream<void> get becomingNoisy => _session!.becomingNoisyEventStream;

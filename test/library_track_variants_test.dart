@@ -107,6 +107,27 @@ void main() {
         build([first, copy, third], evidence, query: '/1.m4a').tracks, [copy]);
   });
 
+  test('an unlinked exact copy of a variant does not create a second row', () {
+    final key = FileContentIdentity(sizeBytes: 10, sha256: 'a' * 64).storageKey;
+    final original = track(1, 'Song').copyWith(album: 'Album', year: 2019);
+    final version =
+        track(2, 'Song').copyWith(fileSizeBytes: 10, contentHash: key);
+    final copy = version.copyWith(id: 3, filePath: '/from-sd-card.m4a');
+    final namesake = track(4, 'Song');
+    final evidence = LibraryVariantEvidence(identities: {
+      1: {release},
+      2: {release}
+    });
+    final tracks = [copy, version, original, namesake];
+
+    final view = build(tracks, evidence);
+    expect(view.tracks, [original, namesake]);
+    expect(view.versions[original.filePath]!.tracks, [original, version]);
+    expect(build(tracks, evidence, query: 'from-sd-card').tracks, [original]);
+    expect(build(tracks, evidence, showCopies: true).tracks,
+        [original, namesake, copy]);
+  });
+
   test('stored selection, scope and evidence survive repository recreation',
       () async {
     final database = AppDatabase(NativeDatabase.memory());

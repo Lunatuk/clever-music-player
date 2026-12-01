@@ -89,6 +89,27 @@ void main() {
     expect(await visible(), hasLength(2));
   });
 
+  test('automatic checks verify new peers and keep existing proofs', () async {
+    final original = song('a', 3);
+    final copy = song('copy', 3);
+    final different = song('other', 3);
+    await tracks.upsertScannedTracks([original]);
+    await copies.checkMissing();
+    expect(probe.checked, isEmpty);
+
+    await tracks.upsertScannedTracks([copy]);
+    await copies.checkMissing();
+    expect(probe.checked, unorderedEquals([original.source, copy.source]));
+    expect(await visible(), hasLength(1));
+
+    probe.checked.clear();
+    await tracks.upsertScannedTracks([different]);
+    await copies.checkMissing();
+    expect(probe.checked, [different.source]);
+    expect(await visible(), hasLength(2));
+    expect(await visible(includeExact: true), hasLength(3));
+  });
+
   test('closing drains an active read and cancellation leaves it unverified',
       () async {
     final original = song('a', 3);

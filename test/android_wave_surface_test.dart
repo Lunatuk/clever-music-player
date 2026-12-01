@@ -38,12 +38,24 @@ void main() {
     await tester.pump();
     expect(calls.single.method, 'read');
     expect(calls.single.arguments['source'], track.filePath);
-    expect(audio.level(), 0);
-    player.position = const Duration(milliseconds: 100);
-    final quiet = audio.level();
-    expect(quiet, greaterThan(0));
+    double levelAt(int frameMs) => audio.level(Duration(milliseconds: frameMs));
+    expect(levelAt(0), closeTo(.13, .001));
+    for (var frame = 10; frame < 1200; frame += 10) {
+      levelAt(frame);
+    }
+    final quiet = levelAt(1200);
+    expect(quiet, lessThan(.01));
     player.position = const Duration(milliseconds: 150);
-    expect(audio.level(), greaterThan(quiet));
+    final firstLoudFrame = levelAt(1210);
+    expect(firstLoudFrame, greaterThan(quiet));
+    expect(firstLoudFrame - quiet, lessThan(.08));
+    for (var frame = 1220; frame < 1600; frame += 10) {
+      levelAt(frame);
+    }
+    final loud = levelAt(1600);
+    expect(loud, greaterThan(.6));
+    player.position = Duration.zero;
+    expect(levelAt(1610), closeTo(loud, .03));
     audio.sync(track, player, enabled: false);
     await tester.pump(const Duration(seconds: 1));
     expect(calls, hasLength(1));

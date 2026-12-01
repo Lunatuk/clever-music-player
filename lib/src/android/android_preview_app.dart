@@ -13,7 +13,6 @@ import '../diagnostics/diagnostics_service.dart';
 import '../ui/library/audio_comparison_dialog.dart';
 import '../ui/library/track_variants_dialog.dart';
 import '../ui/track_display_helpers.dart';
-import '../ui/track_metadata_subtitle.dart';
 import '../domain/models/track.dart';
 import '../domain/models/track_user_state.dart';
 import '../domain/repositories/playlist_repository.dart';
@@ -70,7 +69,9 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final AppearanceController _appearance;
   late final AndroidTrackEditor _trackEditor;
   late final AndroidExactCopies? _copies;
+  late final _updates = widget.dependencies.yandexUpdate;
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
+  bool _wasUpdating = false;
   @override
   void initState() {
     super.initState();
@@ -81,6 +82,9 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
             hashes: tracks as ObservedTrackHashRepository,
             probe: AndroidSourceFingerprintProbe())
         : null;
+    if (_copies != null) {
+      _updates.addListener(_checkAfterDownloads);
+    }
     _trackEditor = AndroidTrackEditor(
         tracks: widget.dependencies.repositories.tracks,
         artwork: widget.dependencies.customArtwork);
@@ -118,8 +122,10 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
           }
         });
     unawaited(_downloadStorage.initialize());
-    unawaited(
-        _bookmarks.initialize().catchError((Object error, StackTrace stack) {
+    unawaited(_bookmarks
+        .initialize()
+        .then((_) async => await _copies?.checkMissing())
+        .catchError((Object error, StackTrace stack) {
       widget.dependencies.diagnostics
           .record(DiagnosticEvent.libraryOperationFailed, error: error);
     }));
@@ -131,11 +137,23 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
         metadataCache:
             DriftAndroidImportMetadataCache(widget.dependencies.database),
         diagnostics: widget.dependencies.diagnostics,
+        onImportCompleted: () => unawaited(_copies?.checkMissing()),
         bookmarks: _bookmarks);
+  }
+
+  void _checkAfterDownloads() {
+    final finished = _wasUpdating && !_updates.isBusy;
+    _wasUpdating = _updates.isBusy;
+    if (finished && (_updates.result?.completed ?? 0) > 0) {
+      unawaited(_copies?.checkMissing());
+    }
   }
 
   @override
   void dispose() {
+    if (_copies != null) {
+      _updates.removeListener(_checkAfterDownloads);
+    }
     // Stop accepting appearance edits immediately. Let import/native shutdown
     // start before awaiting SQLite writes, then drain them before closing DB.
     final appearanceClosing = _appearance.close();
@@ -924,7 +942,6 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
                   LibraryTrackSortOption.artist,
                   LibraryTrackSortOption.album,
                   LibraryTrackSortOption.recentlyAdded,
-                  LibraryTrackSortOption.metadataCompletenessLowFirst,
                 ])
                   CheckedPopupMenuItem(
                       value: option,
@@ -1194,8 +1211,6 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     final colors = Theme.of(context).colorScheme;
     final largeText = _largeText(context);
     final titleLines = largeText ? 2 : 1;
-    final showCompleteness = !largeText ||
-        _sort == LibraryTrackSortOption.metadataCompletenessLowFirst;
     return StreamBuilder<Track?>(
       stream: _playingTracks,
       initialData: widget.player.currentTrack,
@@ -1239,11 +1254,6 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
                               track, group.withPlaybackVersion(track, tracks)),
                         )),
                       ),
-                    if (showCompleteness)
-                      Tooltip(
-                          message: buildMetadataCompletenessTooltip(track),
-                          child: Text(buildMetadataCompletenessLabel(track),
-                              style: Theme.of(context).textTheme.labelSmall)),
                     if (widget.queue != null)
                       _trackActions(track, feedback[track.id]),
                   ],

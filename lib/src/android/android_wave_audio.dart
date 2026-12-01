@@ -19,7 +19,9 @@ final class AndroidWaveAudio {
   int? _pending, _attempt;
   int _retries = 0;
   final _waited = Stopwatch();
-  double _lastLevel = .13;
+  static const _idleLevel = .13;
+  double _level = _idleLevel;
+  Duration? _lastFrame;
 
   void sync(Track? track, PlayerService? player, {required bool enabled}) {
     final source = track == null || !track.filePath.startsWith('content://')
@@ -28,7 +30,6 @@ final class AndroidWaveAudio {
     if (source != _source) {
       _stop();
       _windows.clear();
-      _lastLevel = .13;
       _source = source;
     }
     _player = player;
@@ -41,22 +42,31 @@ final class AndroidWaveAudio {
     }
   }
 
-  double level() {
+  double level(Duration? elapsed) {
     final player = _player;
-    if (player == null || _timer == null) return _lastLevel;
-    final position = math.max(0, player.position.inMilliseconds);
-    final window = position ~/ _windowMs * _windowMs;
+    if (elapsed == null || player == null || _timer == null) return _level;
+    final frame = _lastFrame;
+    _lastFrame = elapsed;
+    if (frame == null || elapsed <= frame) return _level;
+    final target = _levelAt(player.position);
+    final dt = math.min(50, (elapsed - frame).inMicroseconds / 1000);
+    final timeConstant = target > _level ? 105 : 315;
+    _level += (target - _level) * (1 - math.exp(-dt / timeConstant));
+    return _level;
+  }
+
+  double _levelAt(Duration position) {
+    final positionMs = math.max(0, position.inMicroseconds / 1000);
+    final window = position.inMilliseconds ~/ _windowMs * _windowMs;
     final key = _windows.containsKey(window) ? window : window - _windowMs;
     final bins = _windows[key];
-    final index = (position - key) ~/ _binMs;
-    if (bins == null || index >= bins.length) return .13;
-    final fraction = (position % _binMs) / _binMs;
+    final index = (positionMs - key) ~/ _binMs;
+    if (bins == null || index >= bins.length) return _idleLevel;
+    final fraction = (positionMs % _binMs) / _binMs;
     final current = bins[index] / 255;
     final next = bins[math.min(index + 1, bins.length - 1)] / 255;
-    final previous = bins[math.max(0, index - 3)] / 255;
     final rms = current + (next - current) * fraction;
-    final accent = math.max(0.0, rms - previous);
-    return _lastLevel = (math.sqrt(rms) * 1.45 + accent * 1.6).clamp(0.0, 1.0);
+    return math.sqrt(rms);
   }
 
   void _poll() {
@@ -65,7 +75,7 @@ final class AndroidWaveAudio {
     if (source == null || player == null || _pending != null) return;
     final position = math.max(0, player.position.inMilliseconds);
     final current = position ~/ _windowMs * _windowMs;
-    final window = _windows.containsKey(current) && position - current >= 5400
+    final window = _windows.containsKey(current) && position - current >= 4900
         ? current + _windowMs
         : current;
     final duration = player.duration;
@@ -111,6 +121,7 @@ final class AndroidWaveAudio {
   void _stop() {
     _timer?.cancel();
     _timer = null;
+    _lastFrame = null;
     _attempt = null;
     if (_pending case final id?) {
       _pending = null;

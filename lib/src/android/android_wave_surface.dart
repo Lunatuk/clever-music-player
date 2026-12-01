@@ -107,7 +107,7 @@ final class _AndroidWaveSurfaceState extends State<AndroidWaveSurface>
               accent: AppearanceTokens.of(context).accent,
               phase: _phase,
               swell: _swell,
-              energy: _audio.level,
+              energy: () => _audio.level(_phase.lastElapsedDuration),
               repaint: _painting),
         ),
       );
@@ -147,7 +147,7 @@ final class _WaterPainter extends CustomPainter {
     final angle = phase.value * math.pi * 2;
     final level = energy();
     final amplitude =
-        swell.value * math.min(74, size.height * .125) * (.46 + level * 1.25);
+        swell.value * math.min(74, size.height * .125) * (.52 + level * .57);
     const bands = 10;
     const samples = 64;
     for (var band = 0; band < bands; band++) {
@@ -158,7 +158,7 @@ final class _WaterPainter extends CustomPainter {
         final x = point / samples;
         final envelope = .52 + .44 * math.sin(math.pi * x + band * .14);
         final motion = math.sin(x * (6.6 + band * .28) + phaseOffset) +
-            (.24 + .32 * level) * math.sin(x * 20.8 - 2 * phaseOffset) +
+            (.22 + .12 * level) * math.sin(x * 20.8 - 2 * phaseOffset) +
             .08 * math.sin(x * 36.0 + 3 * phaseOffset);
         final y = baseline + amplitude * envelope * motion * (1 - band * .038);
         if (point == 0) {
@@ -182,7 +182,7 @@ final class _WaterPainter extends CustomPainter {
               end: Alignment.bottomCenter,
               colors: [
                 tint.withValues(
-                    alpha: .11 + band * .017 + level * .09 * swell.value),
+                    alpha: .11 + band * .017 + level * .035 * swell.value),
                 tint.withValues(alpha: .026)
               ],
             ).createShader(waterRect));

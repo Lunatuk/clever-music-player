@@ -8,6 +8,7 @@ import '../../library/library_scan_control.dart';
 import '../../library/library_track_list.dart';
 import '../../library/library_track_variants.dart';
 import '../track_display_helpers.dart';
+import '../track_metadata_subtitle.dart';
 
 Future<void> showAudioComparisonDialog(
   BuildContext context, {
@@ -355,14 +356,18 @@ class _TrackChoice extends StatelessWidget {
         : null;
     final parts = (document?.lastOrNull ?? path).split(RegExp(r'[/\\]'));
     final file = parts.skip(parts.length > 2 ? parts.length - 2 : 0).join('/');
+    final artist = artistLabel(track);
+    final details = selected
+        ? '$artist · сведения: ${buildMetadataCompletenessLabel(track)}'
+        : artist;
     return ListTile(
       contentPadding: EdgeInsets.zero,
       enabled: onTap != null,
       selected: selected,
       title: Text(track.displayTitle,
           maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${artistLabel(track)}\n$file',
-          maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle:
+          Text('$details\n$file', maxLines: 2, overflow: TextOverflow.ellipsis),
       trailing: Icon(
           selected ? Icons.check_circle_outline : Icons.add_circle_outline),
       onTap: onTap,

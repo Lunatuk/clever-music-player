@@ -2,6 +2,7 @@ import '../domain/models/models.dart';
 import '../domain/models/audio_document_identity.dart';
 import '../domain/models/genre_filter.dart';
 import 'exact_track_copies.dart';
+import 'file_content_hasher.dart';
 import 'library_track_variants.dart';
 import 'metadata_completeness.dart';
 
@@ -80,6 +81,18 @@ LibraryTrackView buildLibraryTrackView({
       byDocument[document] = entry.value;
     }
   }
+  final byContent = <String, LibraryTrackVariants?>{};
+  if (!showExactCopies) {
+    for (final group in groups) {
+      for (final member in group.sourceTracks) {
+        final key = verifiedFileContentKey(member.contentHash,
+            expectedSizeBytes: member.fileSizeBytes);
+        if (key == null) continue;
+        byContent.update(key, (existing) => existing == group ? group : null,
+            ifAbsent: () => group);
+      }
+    }
+  }
   final seen = <LibraryTrackVariants>{};
   final visible = <Track>[];
   final normalizedQuery = _normalizeSearchValue(searchQuery);
@@ -88,10 +101,20 @@ LibraryTrackView buildLibraryTrackView({
         !_matchesNormalizedSearch(track, normalizedQuery)) {
       continue;
     }
-    final group = byMember[track.filePath] ??
+    var group = byMember[track.filePath] ??
         (byDocument.isEmpty
             ? null
             : byDocument[audioDocumentIdentity(track.filePath)]);
+    // A byte-identical copy of a non-representative version can carry no
+    // library link of its own. Resolve it before replacing rows with the
+    // representative, whose bytes may differ from the copied version.
+    if (group == null &&
+        byContent.isNotEmpty &&
+        evidence.identities[track.id]?.isNotEmpty != true &&
+        evidence.audioMatches[track.id] == null) {
+      group = byContent[verifiedFileContentKey(track.contentHash,
+          expectedSizeBytes: track.fileSizeBytes)];
+    }
     if (group == null) {
       visible.add(track);
     } else if (seen.add(group)) {

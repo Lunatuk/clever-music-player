@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:clever_music_player/src/android/android_audio_session.dart';
 import 'package:clever_music_player/src/android/android_folder_bookmarks.dart';
 import 'package:clever_music_player/src/android/android_media_controls.dart';
@@ -22,6 +23,7 @@ import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/test_audio_engine.dart';
@@ -31,6 +33,29 @@ void main() {
   late _Fixture f;
   setUp(() async => f = await _Fixture.create());
   tearDown(() => f.close());
+
+  test('notification ducking is left to Android while focus loss can pause',
+      () async {
+    final plugin = _TestPlatformSession();
+    addTearDown(plugin.events.close);
+    final session = PluginAndroidAudioSession(session: plugin);
+    await session.configure();
+    expect(plugin.appliedConfiguration?.androidWillPauseWhenDucked, isFalse);
+    var pauses = 0;
+    final subscription = session.interruptions.listen((_) => pauses++);
+    addTearDown(subscription.cancel);
+    plugin.events.add(AudioInterruptionEvent(true, AudioInterruptionType.duck));
+    plugin.events
+        .add(AudioInterruptionEvent(false, AudioInterruptionType.duck));
+    expect(pauses, 0);
+    plugin.events
+        .add(AudioInterruptionEvent(true, AudioInterruptionType.pause));
+    plugin.events
+        .add(AudioInterruptionEvent(false, AudioInterruptionType.pause));
+    plugin.events
+        .add(AudioInterruptionEvent(true, AudioInterruptionType.unknown));
+    expect(pauses, 2);
+  });
 
   testWidgets(
       'real Android appearance route updates root theme and SQLite without interrupting audio',
@@ -113,6 +138,52 @@ void main() {
     await tester.runAsync(dependencies.dispose);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+  });
+
+  testWidgets('Android root checks already indexed copies on startup',
+      (tester) async {
+    const channel =
+        MethodChannel('dev.lunatuk.clever_music_player/audio_fingerprint');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final reads = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'fingerprintAudio') return null;
+      reads.add(call.arguments['uri'] as String);
+      return {
+        'requestId': call.arguments['requestId'],
+        'status': 'fingerprinted',
+        'sizeBytes': call.arguments['expectedSize'],
+        'digest': 'a' * 64,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() async {
+      final repository = f.repositories.tracks;
+      final copies = f.tracks.take(2).toList();
+      for (final copy in copies) {
+        await repository.upsertTrack(copy.copyWith(fileSizeBytes: 30));
+      }
+      final verified = repository.watchAllTracks().firstWhere((tracks) =>
+          tracks.where((track) => track.contentHash != null).length == 2);
+      final dependencies = f.previewDependencies();
+      final bookmarks = AndroidFolderBookmarks(settings: TestFolderSettings());
+      try {
+        await tester.pumpWidget(AndroidPreviewApp(
+            dependencies: dependencies, bookmarks: bookmarks));
+        final stored = await verified.timeout(const Duration(seconds: 4));
+        expect(reads, unorderedEquals(copies.map((track) => track.filePath)));
+        expect(stored, hasLength(f.tracks.length));
+        expect(
+            stored
+                .where((track) => track.contentHash != null)
+                .map((track) => track.contentHash)
+                .toSet(),
+            hasLength(1));
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await dependencies.dispose();
+      }
+    });
   });
 
   test('UI and notification share metadata, playback and seek', () async {
@@ -515,6 +586,19 @@ Future<void> until(bool Function() condition) async {
   }
   expect(condition(), isTrue,
       reason: 'Expected media/player state did not arrive');
+}
+
+final class _TestPlatformSession extends Fake implements AudioSession {
+  final events = StreamController<AudioInterruptionEvent>(sync: true);
+  AudioSessionConfiguration? appliedConfiguration;
+
+  @override
+  Stream<AudioInterruptionEvent> get interruptionEventStream => events.stream;
+
+  @override
+  Future<void> configure(AudioSessionConfiguration configuration) async {
+    appliedConfiguration = configuration;
+  }
 }
 
 final class _Session implements AndroidAudioSession {

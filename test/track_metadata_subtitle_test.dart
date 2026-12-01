@@ -12,7 +12,8 @@ void main() {
       metadataConfidence: 0.95,
     );
 
-    expect(buildTrackMetadataSubtitle(track),
+    expect(buildTrackMetadataSubtitle(track), 'Artist · MP3');
+    expect(buildTrackMetadataSubtitle(track, includeMetadataDetails: true),
         'Artist · MP3 · теги · сведения: 2/7');
   });
 
@@ -25,7 +26,7 @@ void main() {
     );
 
     expect(
-      buildTrackMetadataSubtitle(track),
+      buildTrackMetadataSubtitle(track, includeMetadataDetails: true),
       'Неизвестный исполнитель · MP3 · резерв · сведения: 1/7',
     );
     expect(track.artist, isNull);
@@ -40,9 +41,10 @@ void main() {
         metadataSource: MetadataSource.embeddedTags,
         metadataConfidence: 1);
     final scanned = old.copyWith(metadataConfidence: 0.95);
-    expect(
-        buildTrackMetadataSubtitle(old), buildTrackMetadataSubtitle(scanned));
-    expect(buildTrackMetadataSubtitle(old), isNot(contains('1.00')));
+    expect(buildTrackMetadataSubtitle(old, includeMetadataDetails: true),
+        buildTrackMetadataSubtitle(scanned, includeMetadataDetails: true));
+    expect(buildTrackMetadataSubtitle(old, includeMetadataDetails: true),
+        isNot(contains('1.00')));
   });
 
   test(

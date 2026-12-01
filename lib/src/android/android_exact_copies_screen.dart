@@ -29,7 +29,7 @@ final class AndroidExactCopiesScreen extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                      'Проверка сравнивает содержимое файлов одинакового размера. Версии с разными тегами можно сравнить через «Сравнить аудио».',
+                      'Файлы одинакового размера проверяются автоматически. Здесь можно проверить их повторно. Версии с разными тегами можно сравнить через «Сравнить аудио».',
                       textAlign: TextAlign.start),
                 ),
                 if (copies.busy) ...[

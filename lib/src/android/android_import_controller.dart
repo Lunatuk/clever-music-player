@@ -25,6 +25,7 @@ final class AndroidImportController extends ChangeNotifier {
       AudioDocumentFolders? folders,
       this.bookmarks,
       this.metadataCache,
+      this.onImportCompleted,
       this.diagnostics = const NoopDiagnosticsService(),
       DateTime Function()? clock,
       int Function()? monotonicMicroseconds})
@@ -40,6 +41,7 @@ final class AndroidImportController extends ChangeNotifier {
   final AudioDocumentFolders? _folders;
   final AndroidFolderBookmarks? bookmarks;
   final AndroidImportMetadataCache? metadataCache;
+  final VoidCallback? onImportCompleted;
   bool _forceRead = false, _cacheDisabled = false;
   bool _batchDisabled = false;
   static int _nextInspectionBatch = 0;
@@ -146,6 +148,7 @@ final class AndroidImportController extends ChangeNotifier {
       }
       _notifyProgress(force: true);
       await _processing;
+      if (!_stopped && _imported > 0) onImportCompleted?.call();
     } on Object {
       if (!_stopped) {
         _profile?.interrupted = true;

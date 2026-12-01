@@ -1,7 +1,8 @@
 import '../domain/models/models.dart';
 import '../library/metadata_completeness.dart';
 
-String buildTrackMetadataSubtitle(Track track) {
+String buildTrackMetadataSubtitle(Track track,
+    {bool includeMetadataDetails = false}) {
   final artist = _nonEmpty(track.artist);
   final album = _nonEmpty(track.album);
   final codec = _nonEmpty(track.codec)?.toUpperCase();
@@ -10,8 +11,10 @@ String buildTrackMetadataSubtitle(Track track) {
     artist ?? 'Неизвестный исполнитель',
     album,
     codec,
-    track.metadataSource?.displayLabel,
-    'сведения: ${buildMetadataCompletenessLabel(track)}',
+    if (includeMetadataDetails) ...[
+      track.metadataSource?.displayLabel,
+      'сведения: ${buildMetadataCompletenessLabel(track)}',
+    ],
   ].whereType<String>().join(' · ');
 }
 
