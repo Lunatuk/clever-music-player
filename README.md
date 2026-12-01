@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android release is **0.26.3 (2094)**. It reviews matching-title
-and matching-artist pairs automatically and prioritizes the current search.
+The current Android release is **0.26.4 (2095)**. Playback from a large library
+resolves the visible queue with batched database queries.
 The Windows release is **0.26.2 (2093)**. See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

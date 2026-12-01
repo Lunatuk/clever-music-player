@@ -1073,14 +1073,32 @@ final class PlaybackQueueService {
     required Track startTrack,
     required Iterable<Track> visibleTracks,
   }) async {
+    final timer = Stopwatch()..start();
+    final candidates =
+        visibleTracks.where((track) => !track.isMissing).toList();
+    final batch = switch (_tracks) {
+      final PlaybackSessionTrackRepository repository => {
+          for (final track in await repository.listAvailableTracksById({
+            for (final candidate in candidates)
+              if (candidate.id case final id?) id,
+          }))
+            track.id: track,
+        },
+      _ => null,
+    };
+    if (_isDisposed) return null;
+
     final playableTracks = <Track>[];
     var startIndex = -1;
 
-    for (final visibleTrack in visibleTracks) {
-      if (visibleTrack.isMissing) {
-        continue;
-      }
-      final playableTrack = await _resolvePlayableTrack(visibleTrack);
+    for (final visibleTrack in candidates) {
+      final id = visibleTrack.id;
+      final playableTrack = id == null
+          ? visibleTrack
+          : batch != null
+              ? batch[id]
+              : await _resolvePlayableTrack(visibleTrack);
+      if (_isDisposed) return null;
       if (playableTrack == null) {
         continue;
       }
@@ -1090,6 +1108,11 @@ final class PlaybackQueueService {
       }
       playableTracks.add(playableTrack);
     }
+    diagnostics.record(DiagnosticEvent.libraryPlayContextPrepared, fields: {
+      DiagnosticField.trackId: startTrack.id,
+      DiagnosticField.candidateCount: candidates.length,
+      DiagnosticField.elapsedMs: timer.elapsedMilliseconds,
+    });
 
     if (playableTracks.isEmpty) {
       _emit(

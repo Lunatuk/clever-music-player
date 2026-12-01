@@ -1108,6 +1108,35 @@ void main() {
     await player.dispose();
   });
 
+  test('a large library resolves the visible queue in one batch', () async {
+    final now = DateTime(2026);
+    final tracks = [
+      for (var id = 1; id <= 3133; id++)
+        _track(id: id, title: 'Track $id', now: now),
+    ];
+    final selection = tracks[1550];
+    final updated = selection.copyWith(title: 'Edited title');
+    final unavailable = tracks[1551];
+    final repository = _BatchTrackRepository([
+      for (final track in tracks.reversed)
+        if (track != unavailable) track == selection ? updated : track,
+    ]);
+    final player = _FakePlayerService();
+    final queue = _queue(player: player, tracks: repository, now: now);
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+
+    await queue.playLibraryTrack(track: selection, visibleTracks: tracks);
+    expect(repository.batches, 1);
+    expect(repository.singleLookups, 0);
+    expect(player.playedTracks.single.title, 'Edited title');
+    expect(queue.state.playbackContext.currentIndex, 1550);
+    expect(queue.state.playbackContext.tracks.map((track) => track.id),
+        tracks.where((track) => track != unavailable).map((track) => track.id));
+    await queue.next();
+    expect(player.playedTracks.last.id, tracks[1552].id);
+  });
+
   test('next from library plays next library track', () async {
     final now = DateTime(2026);
     final first = _track(id: 1, title: 'First', now: now);
@@ -3200,6 +3229,26 @@ final class _FakePlayerService implements PlayerService {
   void emit(PlayerState state) {
     _state = state;
     _controller.add(state);
+  }
+}
+
+final class _BatchTrackRepository extends _FakeTrackRepository
+    implements PlaybackSessionTrackRepository {
+  _BatchTrackRepository(super.tracks);
+
+  int batches = 0;
+  int singleLookups = 0;
+
+  @override
+  Future<Track?> findById(int id) {
+    singleLookups++;
+    return super.findById(id);
+  }
+
+  @override
+  Future<List<Track>> listAvailableTracksById(Set<int> ids) async {
+    batches++;
+    return _tracks.where((track) => ids.contains(track.id)).toList();
   }
 }
 

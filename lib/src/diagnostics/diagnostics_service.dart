@@ -80,6 +80,7 @@ enum DiagnosticEvent {
   androidImportFinished,
   audioFingerprintFinished,
   audioCandidateSearchFinished,
+  libraryPlayContextPrepared,
 }
 
 enum DiagnosticField {
