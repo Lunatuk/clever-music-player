@@ -184,6 +184,91 @@ void main() {
     expect((await variants.watchEvidence().first).audioMatches, isEmpty);
   });
 
+  for (final alreadyGrouped in [false, true]) {
+    test(
+        'Android groups three recordings with existing evidence: $alreadyGrouped',
+        () async {
+      final database = AppDatabase(NativeDatabase.memory());
+      addTearDown(database.close);
+      final repo = DriftRepositories(database);
+      final sparse = track('content://test/document/01', 'casino143').copyWith(
+          artist: 'IVOXYGEN', metadataSource: MetadataSource.embeddedTags);
+      final complete = sparse.copyWith(
+          filePath: 'content://test/document/02',
+          album: 'casino143',
+          artworkPath: 'cover.jpg',
+          year: 2020);
+      final third = sparse.copyWith(
+          filePath: 'content://test/document/03', album: 'Compilation');
+      final other = sparse.copyWith(filePath: 'content://test/document/04');
+      final cascade = sparse.copyWith(
+          filePath: 'content://test/document/05', title: 'Cascade');
+      final cascadeOther = cascade.copyWith(
+          filePath: 'content://test/document/06', artist: 'Other artist');
+      final words = _words();
+      final fingerprints = {
+        sparse.source: _fingerprint(words),
+        complete.source: _fingerprint([for (final word in words) word ^ 1]),
+        third.source: _fingerprint([for (final word in words) word ^ 2]),
+        other.source:
+            _fingerprint([for (final word in words) word ^ 0xffffffff]),
+      };
+      Future<String?> revision(AudioSourceReference source) async =>
+          audioRevisionKey([source.storageValue]);
+      final variants = DriftLibraryVariantRepository(database, repo.settings,
+          revisionReader: revision);
+      final reviewed = <AudioSourceReference>[];
+      final service = AudioComparisonService(
+          (_) async => _CandidateReader((source, _) async {
+                reviewed.add(source);
+                return fingerprints[source];
+              }),
+          revisionReader: revision);
+      final review = AndroidRecordingVersions(
+          repo.tracks, variants, variants, service, repo.settings);
+      final sparseId = await repo.tracks.upsertTrack(sparse);
+      await repo.tracks.upsertTrack(complete);
+      ExternalTrackIdentity? originalIdentity;
+      if (alreadyGrouped) {
+        await review.check();
+        final evidence = await variants.watchEvidence().first;
+        originalIdentity =
+            audioVariantIdentity(evidence.audioMatches[sparseId]!);
+        await variants.setPreferred(originalIdentity, sparseId);
+      }
+      for (final file in [third, other, cascade, cascadeOther]) {
+        await repo.tracks.upsertTrack(file);
+      }
+      await review.check();
+      final tracks = await repo.tracks.listTracks();
+      LibraryTrackView view(LibraryVariantEvidence evidence) =>
+          buildLibraryTrackView(
+              tracks: tracks,
+              evidence: evidence,
+              searchQuery: '',
+              showMissingTracks: false,
+              sortOption: LibraryTrackSortOption.title);
+      final evidence = await variants.watchEvidence().first;
+      final grouped = view(evidence);
+      final group = grouped.versions.values.single;
+      expect(
+          group.tracks.map((track) => track.filePath),
+          unorderedEquals(
+              [sparse.filePath, complete.filePath, third.filePath]));
+      expect(group.representative.filePath,
+          alreadyGrouped ? sparse.filePath : complete.filePath);
+      if (originalIdentity != null) expect(group.identity, originalIdentity);
+      expect(grouped.tracks.length, 4);
+      expect(reviewed, isNot(contains(cascade.source)));
+      expect(reviewed, isNot(contains(cascadeOther.source)));
+
+      await variants.forgetAudioMatches(group.audioMatches);
+      await repo.settings.delete('library.recording-review.v2');
+      await review.check();
+      expect((await variants.watchEvidence().first).audioMatches, isEmpty);
+    });
+  }
+
   test('a change during fingerprinting discards the result', () async {
     final fingerprint = _fingerprint(_words());
     var revision = 'a' * 64;

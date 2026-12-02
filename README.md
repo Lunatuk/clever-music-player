@@ -1,7 +1,8 @@
 # Clever Music Player
 
-The current Android release is **0.26.4 (2095)**. Playback from a large library
-resolves the visible queue with batched database queries.
+The current Android release is **0.26.5 (2096)**. Automatic audio review can
+group several versions of one recording, and background library updates
+wait for scrolling to finish.
 The Windows release is **0.26.2 (2093)**. See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

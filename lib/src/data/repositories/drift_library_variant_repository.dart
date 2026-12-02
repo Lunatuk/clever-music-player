@@ -180,12 +180,24 @@ final class DriftLibraryVariantRepository
   @override
   Future<AudioMatchSaveResult> rememberAudioMatch(AudioMatchProof proof) async {
     final firstId = proof.first.id!, secondId = proof.second.id!;
+    final revisions = {
+      firstId: proof.firstRevision,
+      secondId: proof.secondRevision,
+    };
+    final previous = (await _evidence().get())
+        .map(_storedMatch)
+        .whereType<_StoredMatch>()
+        .toList();
+    final relevantKeys = {
+      proof.key,
+      for (final match in previous)
+        if (revisions[match.id] == match.revision) match.key,
+    };
     final validated = <_StoredMatch>{};
-    for (final row in await _evidence().get()) {
-      final match = _storedMatch(row);
-      if (match != null &&
-          match.key == proof.key &&
-          await _readRevision(match.path) == match.revision) {
+    for (final match in previous) {
+      if (relevantKeys.contains(match.key) &&
+          (revisions[match.id] == match.revision ||
+              await _readRevision(match.path) == match.revision)) {
         validated.add(match);
       }
     }
@@ -212,33 +224,28 @@ final class DriftLibraryVariantRepository
         return AudioMatchSaveResult.changed;
       }
       if (proof.automatic &&
-          await _settings
-                  .readString('$_dismissedRecordingPrefix${proof.key}') !=
+          await _settings.readString(
+                  '$_dismissedRecordingPrefix${recordingMatchKey(proof.firstRevision, proof.secondRevision)}') !=
               null) {
         return AudioMatchSaveResult.groupConflict;
       }
       final rows = await _evidence().get();
-      for (final row in rows) {
-        final match = _storedMatch(row);
-        if (match == null ||
-            match.key == proof.key ||
-            (!isRecordingMatchKey(match.key) &&
-                !isRecordingMatchKey(proof.key))) {
-          continue;
-        }
-        if ((match.id == firstId && match.revision == proof.firstRevision) ||
-            (match.id == secondId && match.revision == proof.secondRevision)) {
-          return AudioMatchSaveResult.groupConflict;
-        }
+      final assigned = rows
+          .map(_storedMatch)
+          .whereType<_StoredMatch>()
+          .where((match) => revisions[match.id] == match.revision);
+      if (!assigned.every(validated.contains)) {
+        return AudioMatchSaveResult.changed;
       }
+      final groups = assigned.map((match) => match.key).toSet();
+      if (groups.length > 1) return AudioMatchSaveResult.groupConflict;
+      // Keep the existing group identity and user's playback preference when
+      // extending a group with a directly verified version.
+      final key = groups.isEmpty ? proof.key : groups.single;
       final evidence = _fromRows(rows, validated);
       final merged = LibraryVariantEvidence(
         identities: evidence.identities,
-        audioMatches: {
-          ...evidence.audioMatches,
-          firstId: proof.key,
-          secondId: proof.key
-        },
+        audioMatches: {...evidence.audioMatches, firstId: key, secondId: key},
       );
       if (!libraryAudioMatchFitsCatalogue(active, merged, firstId, secondId)) {
         return AudioMatchSaveResult.releaseConflict;
@@ -247,11 +254,11 @@ final class DriftLibraryVariantRepository
         batch.insertAllOnConflictUpdate(_database.appSettings, [
           AppSettingsCompanion.insert(
               key: audioMatchSettingKey(firstId),
-              value: '${proof.key}|${proof.firstRevision}',
+              value: '$key|${proof.firstRevision}',
               updatedAt: DateTime.now()),
           AppSettingsCompanion.insert(
               key: audioMatchSettingKey(secondId),
-              value: '${proof.key}|${proof.secondRevision}',
+              value: '$key|${proof.secondRevision}',
               updatedAt: DateTime.now()),
         ]);
       });
@@ -261,24 +268,49 @@ final class DriftLibraryVariantRepository
 
   @override
   Future<void> forgetAudioMatches(Map<int, String> matches) =>
-      _database.batch((batch) {
-        final dismissed = <String>{};
+      _database.transaction(() async {
+        final revisions = <String, Set<String>>{};
         for (final entry in matches.entries) {
           if (!isAudioMatchKey(entry.value)) continue;
-          if (isRecordingMatchKey(entry.value)) dismissed.add(entry.value);
-          batch.deleteWhere(
-              _database.appSettings,
-              (table) =>
-                  table.key.equals(audioMatchSettingKey(entry.key)) &
-                  table.value.like('${entry.value}|%'));
+          final raw =
+              await _settings.readString(audioMatchSettingKey(entry.key));
+          final parts = raw?.split('|');
+          if (parts?.length != 2 ||
+              parts!.first != entry.value ||
+              !isAudioRevisionKey(parts.last)) {
+            continue;
+          }
+          (revisions[entry.value] ??= {}).add(parts.last);
         }
-        batch.insertAllOnConflictUpdate(_database.appSettings, [
-          for (final key in dismissed)
-            AppSettingsCompanion.insert(
-                key: '$_dismissedRecordingPrefix$key',
-                value: '1',
-                updatedAt: DateTime.now()),
-        ]);
+        final dismissed = {
+          for (final group in revisions.keys)
+            if (isRecordingMatchKey(group)) group,
+        };
+        for (final group in revisions.values) {
+          final members = group.toList();
+          for (var i = 0; i < members.length; i++) {
+            for (var j = i + 1; j < members.length; j++) {
+              dismissed.add(recordingMatchKey(members[i], members[j]));
+            }
+          }
+        }
+        await _database.batch((batch) {
+          for (final entry in matches.entries) {
+            if (!isAudioMatchKey(entry.value)) continue;
+            batch.deleteWhere(
+                _database.appSettings,
+                (table) =>
+                    table.key.equals(audioMatchSettingKey(entry.key)) &
+                    table.value.like('${entry.value}|%'));
+          }
+          batch.insertAllOnConflictUpdate(_database.appSettings, [
+            for (final key in dismissed)
+              AppSettingsCompanion.insert(
+                  key: '$_dismissedRecordingPrefix$key',
+                  value: '1',
+                  updatedAt: DateTime.now()),
+          ]);
+        });
       });
 
   @override

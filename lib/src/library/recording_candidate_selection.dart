@@ -64,7 +64,7 @@ List<Track> selectRecordingCandidates(Track reference, Iterable<Track> tracks,
   return selected.where((track) => !identical(track, reference)).toList();
 }
 
-/// Only unambiguous pairs with matching title and artist reach the decoder.
+/// Try a bounded number of peers for each matching title and artist.
 Iterable<(Track, Track)> automaticRecordingPairs(Iterable<Track> tracks) sync* {
   final byTags = <(String, String), List<Track>>{};
   for (final track in withoutExactTrackCopies(tracks)) {
@@ -78,21 +78,23 @@ Iterable<(Track, Track)> automaticRecordingPairs(Iterable<Track> tracks) sync* {
     (byTags[(title, artist)] ??= []).add(track);
   }
   for (final group in byTags.values) {
-    if (group.length != 2) continue;
-    final first = group.first, second = group.last;
-    final album = _normalize(first.album),
-        otherAlbum = _normalize(second.album);
-    if (album.isNotEmpty && otherAlbum.isNotEmpty && album != otherAlbum) {
-      continue;
+    if (group.length < 2) continue;
+    group.sort((left, right) => left.id!.compareTo(right.id!));
+    for (var i = 0; i < group.length - 1; i++) {
+      final first = group[i];
+      final end = (i + 1 + recordingCandidateLimit).clamp(0, group.length);
+      for (var j = i + 1; j < end; j++) {
+        final second = group[j];
+        final left = first.duration, right = second.duration;
+        if (left != null &&
+            left > Duration.zero &&
+            right != null &&
+            right > Duration.zero &&
+            (left - right).abs() > _durationTolerance) {
+          continue;
+        }
+        yield (first, second);
+      }
     }
-    final left = first.duration, right = second.duration;
-    if (left != null &&
-        left > Duration.zero &&
-        right != null &&
-        right > Duration.zero &&
-        (left - right).abs() > _durationTolerance) {
-      continue;
-    }
-    yield (first, second);
   }
 }

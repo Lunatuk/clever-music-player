@@ -67,7 +67,7 @@ bool isRecordingMatchKey(String key) =>
 bool isAudioMatchKey(String key) =>
     _pcmKeyPattern.stringMatch(key) == key || isRecordingMatchKey(key);
 
-String _recordingKey(String first, String second) =>
+String recordingMatchKey(String first, String second) =>
     '2:${audioRevisionKey([first, second]..sort())}';
 
 Future<String?> readDesktopAudioRevision(AudioSourceReference source) async {
@@ -248,7 +248,7 @@ final class AudioComparisonService {
     final rightRevision = await tryAudioRevision(revisionReader, second.source);
     control.throwIfCancelled();
     if (leftRevision == null || rightRevision == null) return skipped;
-    final key = _recordingKey(leftRevision, rightRevision);
+    final key = recordingMatchKey(leftRevision, rightRevision);
     if (examined.contains(key)) return skipped;
 
     final reader = await _open(control);
@@ -345,7 +345,7 @@ final class AudioComparisonService {
                       ? AudioMatchProof._(
                           first,
                           second,
-                          _recordingKey(leftRevision, rightRevision),
+                          recordingMatchKey(leftRevision, rightRevision),
                           leftRevision,
                           rightRevision)
                       : null

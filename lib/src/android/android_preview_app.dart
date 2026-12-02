@@ -62,7 +62,8 @@ final class AndroidPreviewApp extends StatefulWidget {
   State<AndroidPreviewApp> createState() => _AndroidPreviewAppState();
 }
 
-final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
+final class _AndroidPreviewAppState extends State<AndroidPreviewApp>
+    with WidgetsBindingObserver {
   late final AndroidImportController _importer;
   late final AndroidFolderBookmarks _bookmarks;
   late final AndroidDownloadStorageController _downloadStorage;
@@ -74,6 +75,8 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   late final _updates = widget.dependencies.yandexUpdate;
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
   bool _wasUpdating = false;
+  bool _wasImporting = false;
+  bool _inForeground = true;
   bool _comparing = false;
   Timer? _searchReview;
   String _reviewQuery = '';
@@ -97,6 +100,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
     if (_copies != null || _recordings != null) {
       _updates.addListener(_checkAfterDownloads);
     }
+    if (_recordings != null) WidgetsBinding.instance.addObserver(this);
     _trackEditor = AndroidTrackEditor(
         tracks: widget.dependencies.repositories.tracks,
         artwork: widget.dependencies.customArtwork);
@@ -151,6 +155,23 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
         diagnostics: widget.dependencies.diagnostics,
         onImportCompleted: _scheduleVersionCheck,
         bookmarks: _bookmarks);
+    _importer.addListener(_pauseReviewsForImport);
+  }
+
+  void _pauseReviewsForImport() {
+    if (!_wasImporting && _importer.busy) unawaited(_recordings?.stop());
+    _wasImporting = _importer.busy;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _inForeground = false;
+      unawaited(_recordings?.stop());
+    } else if (state == AppLifecycleState.resumed && !_inForeground) {
+      _inForeground = true;
+      _scheduleSearchReview(_reviewQuery);
+    }
   }
 
   void _checkAfterDownloads() {
@@ -162,25 +183,30 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
     }
   }
 
-  void _scheduleVersionCheck() => unawaited(_checkVersions());
+  void _scheduleVersionCheck() =>
+      unawaited(_checkVersions(query: _reviewQuery));
 
   void _scheduleSearchReview(String value) {
     _searchReview?.cancel();
     final query = _reviewQuery = value.trim();
     final recordings = _recordings;
-    if (query.isEmpty || recordings == null) return;
+    if (recordings == null) return;
     _searchReview = Timer(const Duration(milliseconds: 350), () async {
       await recordings.stop();
-      if (_reviewQuery == query) await _checkVersions(query: query);
+      if (_reviewQuery == query) {
+        await _checkVersions(query: query, checkExact: false);
+      }
     });
   }
 
-  Future<void> _checkVersions({String query = ''}) async {
+  Future<void> _checkVersions(
+      {String query = '', bool checkExact = true}) async {
     try {
-      if (query.isEmpty) await _copies?.checkMissing();
+      if (checkExact) await _copies?.checkMissing();
       final recordings = _recordings;
       if (recordings != null &&
           mounted &&
+          _inForeground &&
           !_comparing &&
           !_importer.busy &&
           !_updates.isBusy) {
@@ -195,6 +221,8 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
   @override
   void dispose() {
     _searchReview?.cancel();
+    _importer.removeListener(_pauseReviewsForImport);
+    WidgetsBinding.instance.removeObserver(this);
     if (_copies != null || _recordings != null) {
       _updates.removeListener(_checkAfterDownloads);
     }
@@ -259,6 +287,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp> {
                     ? null
                     : _compareAudio,
                 onLibrarySearch: _scheduleSearchReview,
+                onLibraryScroll: _recordings?.setScrolling,
                 player: widget.dependencies.playerService,
                 playTrack: (track, visible) => widget.dependencies.playbackQueue
                     .playLibraryTrack(track: track, visibleTracks: visible),
@@ -322,6 +351,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
       this.trackEditor,
       this.queue,
       this.onLibrarySearch,
+      this.onLibraryScroll,
       this.compareAudio});
   final AppearanceController? appearance;
   final AndroidExactCopies? copies;
@@ -339,6 +369,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
   final AndroidTrackEditor? trackEditor;
   final PlaybackQueueService? queue;
   final ValueChanged<String>? onLibrarySearch;
+  final ValueChanged<bool>? onLibraryScroll;
   final Future<void> Function(BuildContext, String, LibraryVariantEvidence)?
       compareAudio;
   @override
@@ -348,6 +379,15 @@ final class AndroidLibraryScreen extends StatefulWidget {
 enum _AndroidTab { library, wave, playlists }
 
 enum _ImportAction { files, folder }
+
+typedef _LibraryViewOptions = ({
+  String query,
+  LibraryTrackSortOption sort,
+  _FeedbackFilter filter,
+  GenreFilter genres,
+  bool showCopies,
+  String? artist,
+});
 
 enum _FeedbackFilter {
   all('Все треки', null),
@@ -383,15 +423,13 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
   (
     List<Track>,
     LibraryVariantEvidence,
-    String,
-    LibraryTrackSortOption,
-    _FeedbackFilter,
     Map<int, TrackFeedback>?,
-    GenreFilter,
-    bool,
-    String?,
+    _LibraryViewOptions
   )? _viewInput;
   LibraryTrackView? _cachedView;
+  Map<Object, int> _rowIndices = const {};
+  bool _libraryScrolling = false;
+  bool _deferredLibraryUpdate = false;
 
   @override
   void initState() {
@@ -461,18 +499,26 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     final filter = _filter.feedback;
     final genres =
         widget.queue?.genres[GenreScope.library] ?? const GenreFilter();
-    final input = (
-      tracks,
-      evidence,
-      _query,
-      _sort,
-      _filter,
-      filter == null ? null : feedback,
-      genres,
-      _showCopies,
-      _artist,
+    final options = (
+      query: _query,
+      sort: _sort,
+      filter: _filter,
+      genres: genres,
+      showCopies: _showCopies,
+      artist: _artist,
     );
+    final input = (tracks, evidence, filter == null ? null : feedback, options);
     if (input == _viewInput) return _cachedView!;
+    // Background index writes can otherwise regenerate and reorder thousands
+    // of rows while the user is dragging or a fling is still moving.
+    if (_libraryScrolling && options == _viewInput?.$4) {
+      _deferredLibraryUpdate = true;
+      return _cachedView!;
+    }
+    if (options.filter != _viewInput?.$4.filter ||
+        options.artist != _viewInput?.$4.artist) {
+      _setLibraryScrolling(false);
+    }
     final view = buildLibraryTrackView(
         tracks: tracks.where((track) =>
             _matchesArtist(track, _artist) &&
@@ -485,12 +531,45 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
         genreFilter: genres);
     _viewInput = input;
     _cachedView = view;
+    _deferredLibraryUpdate = false;
+    _rowIndices = {
+      for (var index = 0; index < view.tracks.length; index++)
+        _rowIdentity(view, view.tracks[index]): index,
+    };
     return view;
+  }
+
+  Object _rowIdentity(LibraryTrackView view, Track track) =>
+      view.versions[track.filePath]?.identity ?? track.id ?? track.filePath;
+
+  bool _onLibraryScroll(ScrollNotification notification) {
+    if (notification.depth == 0) {
+      if (notification is ScrollStartNotification) {
+        _setLibraryScrolling(true);
+      } else if (notification is ScrollEndNotification) {
+        _setLibraryScrolling(false);
+        if (_deferredLibraryUpdate) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_libraryScrolling && _deferredLibraryUpdate) {
+              setState(() {});
+            }
+          });
+        }
+      }
+    }
+    return false;
+  }
+
+  void _setLibraryScrolling(bool scrolling) {
+    if (_libraryScrolling == scrolling) return;
+    _libraryScrolling = scrolling;
+    widget.onLibraryScroll?.call(scrolling);
   }
 
   void _onGenresChanged() {
     if (mounted &&
-        !identical(_viewInput?.$7, widget.queue?.genres[GenreScope.library])) {
+        !identical(
+            _viewInput?.$4.genres, widget.queue?.genres[GenreScope.library])) {
       setState(() {});
     }
   }
@@ -498,25 +577,16 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
   Future<List<Track>> _libraryGenreTracks() async {
     final input = _viewInput;
     if (input == null) return const [];
-    final (
-      tracks,
-      evidence,
-      query,
-      sort,
-      filter,
-      feedback,
-      _,
-      showCopies,
-      artist
-    ) = input;
+    final (tracks, evidence, feedback, options) = input;
     return buildLibraryTrackView(
       tracks: tracks.where((track) =>
-          _matchesArtist(track, artist) &&
-          (filter.feedback == null || feedback?[track.id] == filter.feedback)),
-      searchQuery: query,
+          _matchesArtist(track, options.artist) &&
+          (options.filter.feedback == null ||
+              feedback?[track.id] == options.filter.feedback)),
+      searchQuery: options.query,
       showMissingTracks: false,
-      showExactCopies: showCopies,
-      sortOption: sort,
+      showExactCopies: options.showCopies,
+      sortOption: options.sort,
       evidence: evidence,
     ).tracks;
   }
@@ -703,6 +773,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
 
   void _selectTab(_AndroidTab tab) {
     if (_tab == tab) return;
+    if (_tab == _AndroidTab.library) _setLibraryScrolling(false);
     FocusScope.of(context).unfocus();
     setState(() {
       _visited.add(tab);
@@ -1186,6 +1257,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
                   }
                   final all = snapshot.data!;
                   if (all.isEmpty) {
+                    _setLibraryScrolling(false);
                     _viewInput = null;
                     _cachedView = null;
                     return Center(
@@ -1243,6 +1315,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
                                   feedback);
                               final tracks = view.tracks;
                               if (tracks.isEmpty) {
+                                _setLibraryScrolling(false);
                                 return Center(
                                     child: SingleChildScrollView(
                                         padding: const EdgeInsets.all(24),
@@ -1280,52 +1353,58 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     return StreamBuilder<Track?>(
       stream: _playingTracks,
       initialData: widget.player.currentTrack,
-      builder: (context, playing) => ListView.builder(
-          key: ValueKey((_filter, _artist)),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          itemCount: tracks.length,
-          // Same ListTile geometry and text scaling as real
-          // rows, without reading a prototype cover file.
-          prototypeItem: ListTile(
-              horizontalTitleGap: 12,
-              leading: const SizedBox.square(dimension: 52),
-              title: Text(largeText ? ' \n ' : ' ', maxLines: titleLines),
-              subtitle: const Text(' ', maxLines: 1)),
-          itemBuilder: (context, index) {
-            final track = tracks[index];
-            final group = view.versions[track.filePath];
-            return ListTile(
-                selected: isSameTrack(track, playing.data),
-                selectedTileColor:
-                    colors.primaryContainer.withValues(alpha: .55),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                horizontalTitleGap: 12,
-                leading: _Cover(track: track),
-                title: Text(track.displayTitle,
-                    maxLines: titleLines, overflow: TextOverflow.ellipsis),
-                subtitle:
-                    AndroidArtistLink(track: track, onArtist: _openArtist),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (group != null)
-                      TrackVariantsButton(
-                        group: group,
-                        onPressed: () => unawaited(showTrackVariantsDialog(
-                          context,
-                          group: group,
-                          repository: widget.libraryVariants!,
-                          play: (track) => widget.playTrack(
-                              track, group.withPlaybackVersion(track, tracks)),
-                        )),
-                      ),
-                    if (widget.queue != null)
-                      _trackActions(track, feedback[track.id]),
-                  ],
-                ),
-                onTap: () => _command(() => widget.playTrack(track, tracks)));
-          }),
+      builder: (context, playing) => NotificationListener<ScrollNotification>(
+          onNotification: _onLibraryScroll,
+          child: ListView.builder(
+              key: ValueKey((_filter, _artist)),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              itemCount: tracks.length,
+              findChildIndexCallback: (key) =>
+                  key is ValueKey<Object> ? _rowIndices[key.value] : null,
+              // Same ListTile geometry and text scaling as real
+              // rows, without reading a prototype cover file.
+              prototypeItem: ListTile(
+                  horizontalTitleGap: 12,
+                  leading: const SizedBox.square(dimension: 52),
+                  title: Text(largeText ? ' \n ' : ' ', maxLines: titleLines),
+                  subtitle: const Text(' ', maxLines: 1)),
+              itemBuilder: (context, index) {
+                final track = tracks[index];
+                final group = view.versions[track.filePath];
+                return ListTile(
+                    key: ValueKey(_rowIdentity(view, track)),
+                    selected: isSameTrack(track, playing.data),
+                    selectedTileColor:
+                        colors.primaryContainer.withValues(alpha: .55),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    horizontalTitleGap: 12,
+                    leading: _Cover(track: track),
+                    title: Text(track.displayTitle,
+                        maxLines: titleLines, overflow: TextOverflow.ellipsis),
+                    subtitle:
+                        AndroidArtistLink(track: track, onArtist: _openArtist),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (group != null)
+                          TrackVariantsButton(
+                            group: group,
+                            onPressed: () => unawaited(showTrackVariantsDialog(
+                              context,
+                              group: group,
+                              repository: widget.libraryVariants!,
+                              play: (track) => widget.playTrack(track,
+                                  group.withPlaybackVersion(track, tracks)),
+                            )),
+                          ),
+                        if (widget.queue != null)
+                          _trackActions(track, feedback[track.id]),
+                      ],
+                    ),
+                    onTap: () =>
+                        _command(() => widget.playTrack(track, tracks)));
+              })),
     );
   }
 

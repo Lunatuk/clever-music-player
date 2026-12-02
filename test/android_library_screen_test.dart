@@ -279,6 +279,46 @@ void main() {
   });
 
   testWidgets(
+      'a library drag defers background row updates until scrolling ends',
+      (tester) async {
+    final f = _Fixture();
+    addTearDown(f.close);
+    final tracks = [
+      for (var i = 0; i < 3400; i++)
+        f.track
+            .copyWith(id: i + 1, filePath: '/music/$i.m4a', title: 'Track $i'),
+    ];
+    final source = StreamController<List<Track>>.broadcast();
+    addTearDown(source.close);
+    final scrolling = <bool>[];
+    await tester.pumpWidget(
+        f.app(stream: source.stream, onLibraryScroll: scrolling.add));
+    source.add(tracks);
+    await tester.pumpAndSettle();
+    final list = find.byType(ListView);
+    int? rows() =>
+        tester.widget<ListView>(list).childrenDelegate.estimatedChildCount;
+    expect(rows(), 3400);
+    final drag = await tester.startGesture(tester.getCenter(list));
+    await drag.moveBy(const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(scrolling, [true]);
+    // Emulate several import or grouping snapshots arriving mid-gesture.
+    for (var length = 3399; length >= 3396; length--) {
+      source.add(tracks.sublist(0, length));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(rows(), 3400);
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(scrolling, [true, false]);
+    expect(rows(), 3396);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
       'Wave is the start tab and the player follows swipes in both directions',
       (tester) async {
     tester.view.physicalSize = const Size(390, 790);
@@ -1304,6 +1344,7 @@ final class _Fixture {
           LibraryVariantRepository? variants,
           PlaybackQueueService? queue,
           AndroidTrackEditor? trackEditor,
+          ValueChanged<bool>? onLibraryScroll,
           bool showManagement = false,
           bool showComparison = false,
           bool startOnWave = false,
@@ -1326,6 +1367,7 @@ final class _Fixture {
             libraryVariants: variants,
             queue: queue,
             trackEditor: trackEditor,
+            onLibraryScroll: onLibraryScroll,
             compareAudio: showComparison ? (_, __, ___) async {} : null,
             playlists: showManagement ? repositories.playlists : null,
             feedbackRepository: queue == null
