@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.27.2 (2099)**. The Android
-Wave animation uses a lighter renderer and follows audio with smoother motion.
+The current Android and Windows release is **0.27.3 (2100)**. Downloads
+support the artwork host returned by Yandex Music to mobile clients.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

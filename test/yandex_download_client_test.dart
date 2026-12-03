@@ -57,11 +57,25 @@ void main() {
               };
     await expectLater(resolve(), throwsA(isA<YandexDownloadException>()));
     expect(diagnostics.events.last, DiagnosticEvent.yandexDownloadRejected);
+    expect(diagnostics.fields.last[DiagnosticField.remoteEndpoint],
+        YandexReadEndpoint.fileInfo.index);
     expect(
         diagnostics.fields
             .every((entry) => entry.values.every((v) => v is num || v is bool)),
         isTrue);
     expect(diagnostics.fields.last[DiagnosticField.returnedEncoding], -1);
+
+    final badMetadata = yandexDownloadTrack();
+    (badMetadata.single as Map)['coverUri'] = 'PRIVATE_SECRET';
+    transport.onGet = (_, __) async => badMetadata;
+    await expectLater(resolve(), throwsA(isA<YandexDownloadException>()));
+    expect(transport.requests.last.endpoint, YandexReadEndpoint.track);
+    expect(diagnostics.events.last, DiagnosticEvent.yandexDownloadRejected);
+    expect(diagnostics.fields.last, {
+      DiagnosticField.remoteEndpoint: YandexReadEndpoint.track.index,
+      DiagnosticField.downloadFailure:
+          YandexDownloadFailure.invalidAddress.index,
+    });
   });
   test('diagnostics failure cannot change a successful download capability',
       () async {

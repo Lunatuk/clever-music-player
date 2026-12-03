@@ -6,16 +6,18 @@ import 'support/yandex_download_fixture.dart';
 
 void main() {
   test(
-      'optional cover and known CDN template parse without exposing private data',
+      'optional cover and known CDN templates parse without exposing private data',
       () {
     const parser = YandexDownloadParser();
     final data = yandexDownloadTrack();
     expect(parser.metadata(data, yandexDownloadIdentity).cover, isNull);
-    for (final value in [yandexCoverTemplate, 'https://$yandexCoverTemplate']) {
-      (data.single as Map)['coverUri'] = value;
-      final cover = parser.metadata(data, yandexDownloadIdentity).cover!;
-      expect(cover.toString(), 'YandexCoverAddress(<redacted>)');
-      expect(cover.address.toString(), 'BinaryDownloadAddress(<redacted>)');
+    for (final template in [yandexCoverTemplate, yandexMobileCoverTemplate]) {
+      for (final value in [template, 'https://$template']) {
+        (data.single as Map)['coverUri'] = value;
+        final cover = parser.metadata(data, yandexDownloadIdentity).cover!;
+        expect(cover.toString(), 'YandexCoverAddress(<redacted>)');
+        expect(cover.address.toString(), 'BinaryDownloadAddress(<redacted>)');
+      }
     }
   });
   for (final value in <Object>[
@@ -27,6 +29,8 @@ void main() {
     'avatars.yandex.net.evil/get-music-content/1/a/%%',
     'evil.avatars.yandex.net/get-music-content/1/a/%%',
     'avatars.yandex.net@evil/get-music-content/1/a/%%',
+    'music-avatars.music.yandex.net.evil/get-music-content/1/a/%%',
+    'music-avatars.music.yandex.net/get-music-content/1/../%%',
     'avatars.yandex.net:443/get-music-content/1/a/%%',
     '127.0.0.1/get-music-content/1/a/%%',
     'avatars.yandex.net/get-music-content/1/../%%',

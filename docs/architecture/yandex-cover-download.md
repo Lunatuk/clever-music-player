@@ -5,16 +5,21 @@ Windows helper; загрузка из аккаунта ещё не включе�
 
 ## Адрес и сеть
 
-Метаданные выбранного трека дают optional `coverUri`. Поддержан известный шаблон
-`avatars.yandex.net/get-music-content/<collection>/<object>/%%`, также с явным
-`https://`. Размер всегда заменяется на **600x600**. Шаблон, хост и путь проверяются
-до получения бинарных данных: запрещены другие домены/пути, userinfo, порты,
-query/fragment, escapes, traversal, неизвестный размер и несколько placeholder.
+В метаданных трека может быть `coverUri` в формате
+`<host>/get-music-content/<collection>/<object>/%%`, в том числе с явным
+`https://`. Разрешены точные хосты `avatars.yandex.net` и
+`music-avatars.music.yandex.net`. Размер всегда заменяется на **600x600**.
+Шаблон, хост и путь проверяются до получения файла. Запрещены другие домены
+и пути, userinfo, порты, query/fragment, escapes, traversal, неизвестный размер
+и несколько placeholder.
 Нет перехода к оригиналу или произвольному URL при ошибке. Другой CDN потребует
 явного обновления адаптера после проверки контракта.
 
 Основание — [get_cover_url в закреплённом SDK](https://github.com/MarshalX/yandex-music-api/blob/9ca132e5c18a72aab779c1fc68c169380a9357d0/yandex_music/track/track.py).
 Отдельный loopback seam служит только тестам, не меняя production allowlist.
+Отказ разбора метаданных фиксируется событием `yandexDownloadRejected`.
+Числовой `remoteEndpoint` различает метаданные трека и параметры загрузки,
+а `downloadFailure` указывает причину отклонения.
 
 Прежний binary transport получил явный профиль `cover`: максимум **2 MiB**,
 MIME JPEG/PNG/octet-stream либо отсутствие MIME. Для аудио прежний allowlist

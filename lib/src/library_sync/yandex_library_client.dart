@@ -163,12 +163,20 @@ final class YandexLibraryClient
           throw const YandexDownloadException(
               YandexDownloadFailure.identityMismatch);
         }
-        final metadata = _downloadParser.metadata(
-            await _get(
-                YandexReadRequest.track(identity.externalId,
-                    album: identity.variantKey),
-                token),
-            identity);
+        final track = await _get(
+            YandexReadRequest.track(identity.externalId,
+                album: identity.variantKey),
+            token);
+        final YandexDownloadMetadata metadata;
+        try {
+          metadata = _downloadParser.metadata(track, identity);
+        } on YandexDownloadException catch (error) {
+          _recordDownload(DiagnosticEvent.yandexDownloadRejected, {
+            DiagnosticField.remoteEndpoint: YandexReadEndpoint.track.index,
+            DiagnosticField.downloadFailure: error.failure.index,
+          });
+          rethrow;
+        }
         final result = await _get(
             YandexReadRequest.fileInfo(identity.externalId,
                 album: identity.variantKey,
@@ -180,6 +188,7 @@ final class YandexLibraryClient
         int known(List<String> choices, Object? value) =>
             value is String ? choices.indexOf(value) : -1;
         final fields = <DiagnosticField, Object?>{
+          DiagnosticField.remoteEndpoint: YandexReadEndpoint.fileInfo.index,
           DiagnosticField.requestedQuality: selection.quality.index,
           DiagnosticField.requestedEncoding: selection.encoding.index,
           if (info is Map) ...{

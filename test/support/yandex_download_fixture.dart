@@ -11,6 +11,8 @@ final yandexDownloadIdentity = ExternalTrackIdentity(
 const yandexFlacSelection = YandexAudioSelection.losslessFlac();
 const yandexCoverTemplate =
     'avatars.yandex.net/get-music-content/28589/synthetic.album-1/%%';
+const yandexMobileCoverTemplate =
+    'music-avatars.music.yandex.net/get-music-content/28589/synthetic.album-1/%%';
 final yandexMp3Selection = YandexAudioSelection.lossy(
     quality: YandexFileQuality.hq,
     encoding: YandexFileEncoding.mp3,

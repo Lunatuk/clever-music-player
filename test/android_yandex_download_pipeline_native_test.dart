@@ -54,7 +54,7 @@ void main() {
     server = await YandexDownloadTestServer.open(x.f.raw);
     server.selection = x.updates.quality.selection;
     server.metadata = yandexDownloadTrack(durationMs: 2000);
-    (server.metadata.single as Map)['coverUri'] = yandexCoverTemplate;
+    (server.metadata.single as Map)['coverUri'] = yandexMobileCoverTemplate;
     server.cover = File('test/fixtures/media_helper/cover.png');
     provider = AndroidDownloadProvider(Directory('${x.f.root.path}/provider'));
     provider.metadata = (file, receipt) async {
