@@ -1241,7 +1241,9 @@ final class DriftTrackUserStateRepository implements TrackUserStateRepository {
   @override
   Future<TrackUserState?> findByTrackId(int trackId) async =>
       shareDocumentFeedback
-          ? _readDocumentStates(await _documentStates().get()).forTrack(trackId)
+          ? _readDocumentStates(
+                  await _documentStates(forTrackId: trackId).get())
+              .forTrack(trackId)
           : _findStoredState(trackId);
 
   Future<TrackUserState?> _findStoredState(int trackId) async {
@@ -1279,7 +1281,7 @@ final class DriftTrackUserStateRepository implements TrackUserStateRepository {
   @override
   Stream<TrackUserState?> watchTrackState(int trackId) {
     if (shareDocumentFeedback) {
-      return _documentStates()
+      return _documentStates(forTrackId: trackId)
           .watch()
           .map((rows) => _readDocumentStates(rows).forTrack(trackId))
           .distinct();
@@ -1323,12 +1325,19 @@ final class DriftTrackUserStateRepository implements TrackUserStateRepository {
         .go();
   }
 
-  Selectable<QueryRow> _documentStates() => _database.customSelect(
-        'SELECT t.id AS source_id, t.file_path AS source_path, s.* '
-        'FROM tracks t LEFT JOIN track_user_state s ON s.track_id = t.id '
-        "WHERE s.track_id IS NOT NULL OR t.file_path GLOB 'content://*'",
-        readsFrom: {_database.tracks, _database.trackUserStates},
-      );
+  Selectable<QueryRow> _documentStates({int? forTrackId}) {
+    // A single row needs its own history and explicit votes on aliased grants.
+    final where = forTrackId == null
+        ? "s.track_id IS NOT NULL OR t.file_path GLOB 'content://*'"
+        : 't.id = ? OR s.is_favorite = 1 OR s.is_hidden = 1 OR s.rating IS NOT NULL';
+    return _database.customSelect(
+      'SELECT t.id AS source_id, t.file_path AS source_path, s.* '
+      'FROM tracks t LEFT JOIN track_user_state s ON s.track_id = t.id '
+      'WHERE $where',
+      variables: [if (forTrackId != null) Variable<int>(forTrackId)],
+      readsFrom: {_database.tracks, _database.trackUserStates},
+    );
+  }
 
   _DocumentFeedbackSnapshot _readDocumentStates(List<QueryRow> rows) {
     final snapshot = _DocumentFeedbackSnapshot();

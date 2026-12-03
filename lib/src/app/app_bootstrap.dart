@@ -6,6 +6,7 @@ import '../android/android_media_controls.dart';
 import '../data/drift/app_database.dart';
 import '../data/repositories/drift_repositories.dart';
 import '../data/repositories/drift_library_variant_repository.dart';
+import '../data/repositories/drift_wave_selection.dart';
 import '../diagnostics/diagnostics_service.dart';
 import '../domain/repositories/repositories.dart';
 import '../library/artwork_cache_service.dart';
@@ -97,6 +98,8 @@ Future<AppDependencies> bootstrapApplication(
         trackUserState: repositories.trackUserState,
         playbackEvents: repositories.playbackEvents,
         recommendationService: recommendations,
+        waveCandidates: (request) => loadDriftWaveCandidates(database, request,
+            shareDocumentFeedback: Platform.isAndroid),
         libraryVariants: libraryVariants,
         settings: repositories.settings,
         diagnostics: diagnostics);

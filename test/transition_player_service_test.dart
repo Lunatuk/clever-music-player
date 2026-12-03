@@ -17,6 +17,7 @@ import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/playback_session.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
+import 'package:clever_music_player/src/recommendation/wave_selection.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -670,6 +671,39 @@ void main() {
         f.queue.state.lastRecommendationResult!.track, f.player.currentTrack);
   });
 
+  test('Next shares Wave work already started by preloading', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    final requests = <WaveSelectionRequest>[];
+    final recommendation = RecommendationService(
+        tracks: f.repositories.tracks,
+        trackUserState: f.repositories.trackUserState,
+        playbackEvents: f.repositories.playbackEvents);
+    f.waveCandidates = (request) async {
+      requests.add(request);
+      if (requests.length == 2) {
+        started.complete();
+        await release.future;
+      }
+      return loadWaveCandidates(recommendation, request);
+    };
+    await f.queue.playSmartNext();
+    final original = f.player.currentTrack;
+    await started.future;
+    final next = f.queue.next();
+    await until(() => f.queue.state.isChoosingNext);
+    await flush();
+    expect(requests, hasLength(2));
+    release.complete();
+    await next;
+    expect(f.player.currentTrack, isNot(original));
+    expect(
+        requests.where((request) => request.current == original), hasLength(1));
+  });
+
   test(
       'native completion of outgoing during fade is recorded once and cannot advance queue',
       () async {
@@ -888,11 +922,13 @@ class _Fixture {
   Future<ReplayGainTags> _gainForTrack(Track track) async =>
       ReplayGainTags(trackDb: track.title == 'a' ? -6.0206 : -12.0412);
   PlaybackQueueService? _queue;
+  LoadWaveCandidates? waveCandidates;
   PlaybackQueueService get queue => _queue ??= PlaybackQueueService(
       playerService: player,
       tracks: repositories.tracks,
       trackUserState: repositories.trackUserState,
       playbackEvents: repositories.playbackEvents,
+      waveCandidates: waveCandidates,
       recommendationService: RecommendationService(
           tracks: repositories.tracks,
           trackUserState: repositories.trackUserState,

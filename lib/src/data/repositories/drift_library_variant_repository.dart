@@ -73,13 +73,9 @@ final class DriftLibraryVariantRepository
   @override
   Stream<LibraryVariantEvidence> watchEvidence() {
     final checked = <int, _CheckedMatch>{};
-    return _evidence()
-        .watch()
-        // Unrelated settings (such as volume changes) must not rebuild the list.
-        .distinct((left, right) =>
-            left.length == right.length &&
-            Iterable<int>.generate(left.length).every(
-                (index) => mapEquals(left[index].data, right[index].data)))
+    return _evidenceChanges()
+        .asyncMap((_) => _evidence().get())
+        .distinct(_sameRows)
         .asyncMap((rows) async {
       final current = {
         for (final row in rows)
@@ -110,6 +106,44 @@ final class DriftLibraryVariantRepository
       });
     });
   }
+
+  Stream<void> _evidenceChanges() => Stream.multi((listener) {
+        // Playback position and volume share app_settings. Watch only the
+        // values that can change a variant before running the full joins.
+        final settings = _database
+            .customSelect(
+              '''
+              SELECT key, value FROM app_settings
+               WHERE key GLOB '$_preferencePrefix*'
+                  OR key GLOB '$audioMatchSettingPrefix*'
+               ORDER BY key
+              ''',
+              readsFrom: {_database.appSettings},
+            )
+            .watch()
+            .distinct(_sameRows)
+            .listen((_) => listener.addSync(null),
+                onError: listener.addErrorSync, onDone: listener.closeSync);
+        final library = _database
+            .tableUpdates(TableUpdateQuery.onAllTables([
+          _database.tracks,
+          _database.libraryFolders,
+          _database.externalTrackRefs,
+          _database.downloadedAssets,
+        ]))
+            .listen((_) {
+          if (!listener.isClosed) listener.addSync(null);
+        }, onError: (Object error, StackTrace trace) {
+          if (!listener.isClosed) listener.addErrorSync(error, trace);
+        });
+        listener.onCancel =
+            () => Future.wait([settings.cancel(), library.cancel()]);
+      });
+
+  static bool _sameRows(List<QueryRow> left, List<QueryRow> right) =>
+      left.length == right.length &&
+      Iterable<int>.generate(left.length)
+          .every((index) => mapEquals(left[index].data, right[index].data));
 
   LibraryVariantEvidence _fromRows(
       List<QueryRow> rows, Set<_StoredMatch> valid) {

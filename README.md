@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.27.0 (2097)**. Wave applies
-its repeat guard across eligible tracks and uses confirmed recording groups.
+The current Android and Windows release is **0.27.1 (2098)**. Wave reads
+and ranks candidates in a background isolate to keep the interface responsive.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
