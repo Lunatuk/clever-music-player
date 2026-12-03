@@ -16,6 +16,7 @@ import 'replay_gain.dart';
 final class TransitionPlayerService
     implements
         PlayerService,
+        PlaybackListeningProgress,
         PlaybackTransitions,
         PausedPlayerRestoration,
         ReplayGainControls {
@@ -76,6 +77,10 @@ final class TransitionPlayerService
   bool get isPlaying => _state.isPlaying;
   @override
   Duration get position => _state.position;
+  @override
+  Duration? get listenedDuration => _state.currentTrack == _active.currentTrack
+      ? _active.listenedDuration
+      : null;
   @override
   Duration? get duration => _state.duration;
   @override

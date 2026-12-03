@@ -1207,6 +1207,116 @@ void main() {
     await service.dispose();
   });
 
+  test('listening excludes preload, pause, buffering and seeks', () async {
+    var time = Duration.zero;
+    final engine = _FakeAudioEngine();
+    final events = _FakePlaybackEventRepository();
+    final service = _service(
+      audioEngine: engine,
+      playbackEvents: events,
+      listeningClock: () => time,
+    );
+    addTearDown(service.dispose);
+    Future<void> flush() => Future<void>.delayed(Duration.zero);
+    const ready = AudioEngineState(
+        isPlaying: true, processingState: AudioEngineProcessingState.ready);
+    Future<void> advance(int seconds, int position) async {
+      time += Duration(seconds: seconds);
+      engine.emitPosition(Duration(seconds: position));
+      await flush();
+    }
+
+    await service.prepareTrack(_track());
+    await advance(30, 0);
+    expect(service.listenedDuration, isNull);
+    await service.play();
+    engine.emitState(ready);
+    await flush();
+    await advance(12, 12);
+    await service.pause();
+    await advance(60, 12);
+    await service.seek(const Duration(seconds: 90));
+    expect(service.listenedDuration, const Duration(seconds: 12));
+    await service.play();
+    engine.emitState(ready);
+    await flush();
+    await advance(10, 100);
+    engine.emitState(const AudioEngineState(
+        isPlaying: true,
+        processingState: AudioEngineProcessingState.buffering));
+    await flush();
+    await advance(30, 105);
+    engine.emitState(ready);
+    await flush();
+    await advance(4, 109);
+    await service.seek(const Duration(seconds: 118));
+    await advance(1, 119);
+    engine.emitState(const AudioEngineState(
+        isPlaying: false,
+        processingState: AudioEngineProcessingState.completed));
+    await flush();
+
+    final completion =
+        events.events.singleWhere((e) => e.type == PlaybackEventType.completed);
+    expect(completion.listenedDuration, const Duration(seconds: 27));
+    expect(service.listenedDuration, const Duration(seconds: 27));
+    await service.stop();
+    expect(service.listenedDuration, isNull);
+  });
+
+  test('queue persists measured listening alongside the skip position',
+      () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repositories = DriftRepositories(database);
+    final firstId = await repositories.tracks.upsertTrack(_track());
+    final secondId = await repositories.tracks.upsertTrack(
+        _track().copyWith(id: firstId + 1, filePath: '/music/next.flac'));
+    final first = (await repositories.tracks.findById(firstId))!;
+    final second = (await repositories.tracks.findById(secondId))!;
+    var time = Duration.zero;
+    final engine = _FakeAudioEngine();
+    final service = JustAudioPlayerService(
+      playbackEvents: repositories.playbackEvents,
+      audioEngine: engine,
+      listeningClock: () => time,
+      fileExists: (_) => true,
+      isWindows: false,
+    );
+    addTearDown(service.dispose);
+    final queue = PlaybackQueueService(
+      playerService: service,
+      tracks: repositories.tracks,
+      trackUserState: repositories.trackUserState,
+      playbackEvents: repositories.playbackEvents,
+      recommendationService: RecommendationService(
+        tracks: repositories.tracks,
+        trackUserState: repositories.trackUserState,
+        playbackEvents: repositories.playbackEvents,
+      ),
+    );
+    addTearDown(queue.dispose);
+    await service.playTrack(first);
+    engine.emitState(const AudioEngineState(
+        isPlaying: true, processingState: AudioEngineProcessingState.ready));
+    await Future<void>.delayed(Duration.zero);
+    await service.seek(const Duration(seconds: 90));
+    time += const Duration(seconds: 5);
+    engine.emitPosition(const Duration(seconds: 95));
+    await Future<void>.delayed(Duration.zero);
+    await queue.addToQueue(second);
+    await queue.next();
+    final skip = (await repositories.playbackEvents.recentForTrack(firstId))
+        .singleWhere((e) => e.type == PlaybackEventType.skipped);
+    expect(skip.position, const Duration(seconds: 95));
+    expect(skip.listenedDuration, const Duration(seconds: 5));
+    expect(
+        (await repositories.trackUserState.findByTrackId(firstId))!.skipCount,
+        1);
+    expect(service.currentTrack?.id, secondId);
+    expect(service.listenedDuration, isNull);
+  });
+
   test('setVolume clamps below zero and calls audio engine', () async {
     final engine = _FakeAudioEngine();
     final service = _service(audioEngine: engine);
@@ -1309,6 +1419,7 @@ JustAudioPlayerService _service({
   Duration windowsProgressRecoveryInterval = const Duration(milliseconds: 250),
   Duration windowsSyntheticProgressGrace = const Duration(seconds: 2),
   DateTime Function()? windowsProgressClock,
+  Duration Function()? listeningClock,
   _FakePlaybackEventRepository? playbackEvents,
   _FakeTrackUserStateRepository? trackUserState,
   SettingsRepository? settings,
@@ -1326,6 +1437,7 @@ JustAudioPlayerService _service({
     windowsProgressRecoveryInterval: windowsProgressRecoveryInterval,
     windowsSyntheticProgressGrace: windowsSyntheticProgressGrace,
     windowsProgressClock: windowsProgressClock,
+    listeningClock: listeningClock,
   );
 }
 

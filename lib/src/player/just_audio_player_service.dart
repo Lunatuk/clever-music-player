@@ -223,7 +223,42 @@ const _playbackLoadFailureMessage =
     'Не удалось воспроизвести трек. Возможно, файл недоступен, повреждён или '
     'имеет неподдерживаемый формат.';
 
-final class JustAudioPlayerService implements PlayerService {
+final class _PlaybackListening {
+  _PlaybackListening(this._now);
+
+  final Duration Function() _now;
+  ({Duration time, Duration position})? _segment;
+  Duration _total = Duration.zero;
+  bool hasStarted = false;
+
+  void start(Duration position) {
+    hasStarted = true;
+    _segment ??= (time: _now(), position: position);
+  }
+
+  Duration at(Duration position) {
+    final segment = _segment;
+    if (segment == null) return _total;
+    final elapsed = _now() - segment.time;
+    final advanced = position - segment.position;
+    if (elapsed <= Duration.zero || advanced <= Duration.zero) return _total;
+    return _total + (advanced < elapsed ? advanced : elapsed);
+  }
+
+  void pause(Duration position) {
+    _total = at(position);
+    _segment = null;
+  }
+
+  void reset() {
+    _segment = null;
+    _total = Duration.zero;
+    hasStarted = false;
+  }
+}
+
+final class JustAudioPlayerService
+    implements PlayerService, PlaybackListeningProgress {
   JustAudioPlayerService({
     required PlaybackEventRepository playbackEvents,
     SettingsRepository? settings,
@@ -241,6 +276,7 @@ final class JustAudioPlayerService implements PlayerService {
     @visibleForTesting Duration windowsSyntheticProgressGrace =
         _defaultWindowsSyntheticProgressGrace,
     @visibleForTesting DateTime Function()? windowsProgressClock,
+    @visibleForTesting Duration Function()? listeningClock,
   })  : assert(windowsProgressRecoveryInterval > Duration.zero),
         assert(windowsDiagnosticsDelay > Duration.zero),
         assert(windowsSyntheticProgressGrace >= Duration.zero),
@@ -258,6 +294,8 @@ final class JustAudioPlayerService implements PlayerService {
         _windowsProgressRecoveryInterval = windowsProgressRecoveryInterval,
         _windowsSyntheticProgressGrace = windowsSyntheticProgressGrace,
         _windowsProgressClock = windowsProgressClock ?? DateTime.now,
+        _listening =
+            _PlaybackListening(listeningClock ?? (() => _clock.elapsed)),
         _fileExists =
             fileExists ?? ((filePath) => File(filePath).existsSync()) {
     _subscriptions
@@ -279,6 +317,10 @@ final class JustAudioPlayerService implements PlayerService {
   final Duration _windowsProgressRecoveryInterval;
   final Duration _windowsSyntheticProgressGrace;
   final DateTime Function() _windowsProgressClock;
+  static final _clock = Stopwatch()..start();
+  final _PlaybackListening _listening;
+  Duration _listeningPosition = Duration.zero;
+  bool _nativeReadyToListen = false;
   final bool Function(String filePath) _fileExists;
   final StreamController<PlayerState> _stateController =
       StreamController<PlayerState>.broadcast();
@@ -329,6 +371,10 @@ final class JustAudioPlayerService implements PlayerService {
 
   @override
   Duration get position => _state.position;
+
+  @override
+  Duration? get listenedDuration =>
+      _listening.hasStarted ? _listening.at(_listeningPosition) : null;
 
   @override
   Duration? get duration => _state.duration;
@@ -444,6 +490,7 @@ final class JustAudioPlayerService implements PlayerService {
         });
         final generation = ++_sessionGeneration;
         _replayTags = const ReplayGainTags();
+        _resetListening();
         final loadGain = _readReplayGain(track, generation);
         _transportRevision++;
         _pendingTransportRevision = null;
@@ -507,6 +554,7 @@ final class JustAudioPlayerService implements PlayerService {
               _checkSession(generation);
               if (revision == _seekRevision) {
                 _pendingSeek = null;
+                _listeningPosition = target;
                 _emit(_state.copyWith(position: target));
               }
             }
@@ -605,6 +653,8 @@ final class JustAudioPlayerService implements PlayerService {
         final revision = ++_transportRevision;
         _pendingTransportRevision = revision;
         _wantsToPlay = false;
+        _nativeReadyToListen = false;
+        _syncListening();
         _resetWindowsProgressRecovery();
         _emit(_state.copyWith(
           isPlaying: false,
@@ -646,6 +696,7 @@ final class JustAudioPlayerService implements PlayerService {
         _wantsToPlay = false;
         _hasStartedSession = false;
         _pendingSeek = null;
+        _resetListening();
         _resetPlaybackDiagnostics();
         _resetWindowsProgressRecovery();
         _didRecordCompletion = false;
@@ -667,6 +718,7 @@ final class JustAudioPlayerService implements PlayerService {
         final revision = ++_seekRevision;
         final target = _clampPosition(position, _state.duration);
         _pendingSeek = target;
+        _syncListening();
         _resetWindowsProgressRecovery();
         _emit(_state.copyWith(position: target, errorMessage: null));
         if (_loadingGeneration == generation) return;
@@ -678,7 +730,9 @@ final class JustAudioPlayerService implements PlayerService {
               return;
             }
             _pendingSeek = null;
+            _listeningPosition = target;
             _emit(_state.copyWith(position: target, errorMessage: null));
+            _syncListening();
             _startWindowsProgressRecovery(anchorPosition: target);
           });
         } on Object catch (error) {
@@ -877,6 +931,9 @@ final class JustAudioPlayerService implements PlayerService {
     final buffering =
         audioState.processingState == AudioEngineProcessingState.loading ||
             audioState.processingState == AudioEngineProcessingState.buffering;
+    _nativeReadyToListen = audioState.isPlaying &&
+        audioState.processingState == AudioEngineProcessingState.ready;
+    _syncListening();
     final status = completed
         ? PlayerPlaybackStatus.completed
         : !_wantsToPlay
@@ -918,6 +975,7 @@ final class JustAudioPlayerService implements PlayerService {
       return;
     }
     _positionEventsSinceLoad++;
+    _listeningPosition = position;
     final previousPosition = _state.position;
     _emit(_state.copyWith(position: position));
     if (_isWindows && position != previousPosition) {
@@ -1114,6 +1172,8 @@ final class JustAudioPlayerService implements PlayerService {
         _loadingGeneration = null;
         _engineGeneration = null;
         _wantsToPlay = false;
+        _nativeReadyToListen = false;
+        _syncListening();
         _pendingSeek = null;
         _resetWindowsProgressRecovery();
         _didRecordCompletion = false;
@@ -1136,6 +1196,8 @@ final class JustAudioPlayerService implements PlayerService {
     if (_isDisposed) return;
     _resetWindowsProgressRecovery();
     _wantsToPlay = false;
+    _nativeReadyToListen = false;
+    _syncListening();
     _emit(_state.copyWith(
       isPlaying: false,
       status: PlayerPlaybackStatus.error,
@@ -1191,6 +1253,7 @@ final class JustAudioPlayerService implements PlayerService {
 
     if (polledPosition > Duration.zero &&
         (lastPolledPosition == null || polledPosition > lastPolledPosition)) {
+      _listeningPosition = polledPosition;
       _recordWindowsRealProgress(polledPosition);
       if (polledPosition != _state.position) {
         _emit(_state.copyWith(position: polledPosition));
@@ -1288,17 +1351,34 @@ final class JustAudioPlayerService implements PlayerService {
     }
 
     final now = DateTime.now();
+    final event = PlaybackEvent.recording(
+      trackId: trackId,
+      type: PlaybackEventType.completed,
+      occurredAt: now,
+      position: _state.position,
+      trackDuration: _state.duration ?? track.duration,
+      listenedDuration: listenedDuration,
+    );
     await _recordSafely(() async {
-      await _playbackEvents.recordEvent(
-        PlaybackEvent.recording(
-          trackId: trackId,
-          type: PlaybackEventType.completed,
-          occurredAt: now,
-          position: _state.position,
-          trackDuration: _state.duration ?? track.duration,
-        ),
-      );
+      await _playbackEvents.recordEvent(event);
     });
+  }
+
+  void _resetListening() {
+    _nativeReadyToListen = false;
+    _listeningPosition = Duration.zero;
+    _listening.reset();
+  }
+
+  void _syncListening() {
+    if (_nativeReadyToListen &&
+        _wantsToPlay &&
+        _hasStartedSession &&
+        _pendingSeek == null) {
+      _listening.start(_listeningPosition);
+    } else {
+      _listening.pause(_listeningPosition);
+    }
   }
 
   Future<void> _recordEvent(

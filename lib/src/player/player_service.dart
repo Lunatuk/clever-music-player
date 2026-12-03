@@ -5,6 +5,11 @@ abstract interface class PausedPlayerRestoration {
   Future<void> restorePaused(Track track, Duration position);
 }
 
+abstract interface class PlaybackListeningProgress {
+  /// Measured playback for the current source session, when available.
+  Duration? get listenedDuration;
+}
+
 abstract interface class PlayerService {
   PlayerState get state;
 

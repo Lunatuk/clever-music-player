@@ -316,6 +316,65 @@ void main() {
     expect(oldPenalty, greaterThanOrEqualTo(-1));
   });
 
+  test('real listening changes skip and completion signals', () async {
+    final now = DateTime(2026);
+    const duration = Duration(seconds: 180);
+    final tracks = [
+      for (var id = 1; id <= 7; id++)
+        _track(id: id, title: 'Track $id', artist: 'Artist $id', now: now),
+    ];
+    PlaybackEvent outcome(int id, int seconds,
+            {PlaybackEventType type = PlaybackEventType.skipped,
+            int daysAgo = 0}) =>
+        PlaybackEvent.recording(
+          trackId: id,
+          type: type,
+          occurredAt: now.subtract(Duration(days: daysAgo)),
+          position: type == PlaybackEventType.completed
+              ? duration
+              : const Duration(seconds: 170),
+          trackDuration: duration,
+          listenedDuration: Duration(seconds: seconds),
+        );
+    final events = _FakePlaybackEventRepository([
+      outcome(1, 5),
+      outcome(2, 30),
+      outcome(3, 55),
+      outcome(4, 125, type: PlaybackEventType.completed),
+      outcome(5, 2, type: PlaybackEventType.completed),
+      outcome(6, 5, daysAgo: 8),
+      PlaybackEvent(
+          trackId: 7,
+          type: PlaybackEventType.skipped,
+          occurredAt: now,
+          metadataJson: 'old non-JSON metadata'),
+    ]);
+    final service = RecommendationService(
+      tracks: _FakeTrackRepository(tracks),
+      trackUserState: _FakeTrackUserStateRepository({
+        for (final id in [1, 2, 3, 6, 7])
+          id: TrackUserState(
+              trackId: id, skipCount: 1, lastSkippedAt: now, updatedAt: now),
+      }),
+      playbackEvents: events,
+    );
+    final byTrack = {
+      for (final result in await service.recommend(now: now))
+        result.track.id: {
+          for (final reason in result.reasons) reason.code: reason.weight
+        }
+    };
+    expect(byTrack[1]!['early_skip'], -9);
+    expect(byTrack[1]!['skip_penalty'], isNull);
+    expect(byTrack[2]!['partial_skip'], -3);
+    expect(byTrack[3]!['partial_skip'], isNull);
+    expect(byTrack[3]!['skip_penalty'], isNull);
+    expect(byTrack[4]!['listened_completion'], 4);
+    expect(byTrack[5]!['listened_completion'], isNull);
+    expect(byTrack[6]!['early_skip'], -2.25);
+    expect(byTrack[7]!['skip_penalty'], -8);
+  });
+
   test('recent play penalty comes from playback history, not permanent state',
       () async {
     final now = DateTime(2026);

@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.27.3 (2100)**. Downloads
-support the artwork host returned by Yandex Music to mobile clients.
+The current Android and Windows release is **0.28.0 (2101)**. Wave uses
+measured listening time to distinguish early skips from completed listens.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

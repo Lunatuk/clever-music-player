@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'wave_mode.dart';
@@ -43,7 +44,9 @@ final class PlaybackEvent {
     Duration? trackDuration,
     WaveMode? waveMode,
     String? metadataJson,
+    Duration? listenedDuration,
   }) {
+    assert(metadataJson == null || listenedDuration == null);
     return PlaybackEvent(
       operationId: List.generate(
         16,
@@ -55,7 +58,9 @@ final class PlaybackEvent {
       position: position,
       trackDuration: trackDuration,
       waveMode: waveMode,
-      metadataJson: metadataJson,
+      metadataJson: listenedDuration == null
+          ? metadataJson
+          : jsonEncode({'listenedMs': listenedDuration.inMilliseconds}),
     );
   }
 
@@ -70,6 +75,21 @@ final class PlaybackEvent {
   final Duration? trackDuration;
   final WaveMode? waveMode;
   final String? metadataJson;
+
+  Duration? get listenedDuration {
+    final metadata = metadataJson;
+    if (metadata == null || metadata.length > 256) return null;
+    try {
+      final data = jsonDecode(metadata);
+      if (data case {'listenedMs': final int ms}
+          when ms >= 0 && ms <= 0x7fffffffffffffff ~/ 1000) {
+        return Duration(milliseconds: ms);
+      }
+    } on FormatException {
+      // Older or imported history may contain unrelated metadata.
+    }
+    return null;
+  }
 
   @override
   bool operator ==(Object other) {

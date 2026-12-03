@@ -136,6 +136,12 @@ final class RecommendationService {
     }
 
     final trackId = track.id;
+    final listening = history.latestOutcome[trackId];
+    final listened = listening?.listenedDuration;
+    if (listening != null && listened != null) {
+      final reason = _listeningSignal(listening, listened, generatedAt);
+      if (reason != null) addReason(reason.code, reason.message, reason.weight);
+    }
     final recentTrackRank =
         trackId == null ? null : history.recentTrackRank[trackId];
     if (recentTrackRank != null) {
@@ -200,7 +206,7 @@ final class RecommendationService {
         );
       }
 
-      if (state.skipCount > 0) {
+      if (state.skipCount > 0 && listened == null) {
         final skipPenalty = _skipPenalty(state, generatedAt);
         if (skipPenalty != 0) {
           addReason(
@@ -358,6 +364,44 @@ final class RecommendationService {
     }
     return penalty - 1;
   }
+
+  RecommendationScoreReason? _listeningSignal(
+      PlaybackEvent event, Duration listened, DateTime now) {
+    final age = now.difference(event.occurredAt);
+    final strength = age <= const Duration(days: 1)
+        ? 1.0
+        : age <= const Duration(days: 7)
+            ? .5
+            : age <= const Duration(days: 14)
+                ? .25
+                : 0.0;
+    if (strength == 0) return null;
+    final duration = event.trackDuration;
+    final fraction = duration == null || duration <= Duration.zero
+        ? null
+        : listened.inMicroseconds / duration.inMicroseconds;
+    if (event.type == PlaybackEventType.completed) {
+      if (fraction == null || fraction < .65) return null;
+      return RecommendationScoreReason(
+        code: 'listened_completion',
+        message: 'Большая часть трека недавно была прослушана.',
+        weight: 4 * strength,
+      );
+    }
+    if (listened >= const Duration(seconds: 45) ||
+        fraction != null && fraction >= .5) {
+      return null;
+    }
+    final early = listened < const Duration(seconds: 20) &&
+        (fraction == null || fraction < .25);
+    return RecommendationScoreReason(
+      code: early ? 'early_skip' : 'partial_skip',
+      message: early
+          ? 'Трек недавно переключили вскоре после запуска.'
+          : 'Трек недавно переключили после части прослушивания.',
+      weight: (early ? -9 : -3) * strength,
+    );
+  }
 }
 
 final class _RecommendationHistory {
@@ -365,11 +409,13 @@ final class _RecommendationHistory {
     required this.recentTrackRank,
     required this.recentArtistRank,
     required this.recentAlbumRank,
+    required this.latestOutcome,
   });
 
   final Map<int, int> recentTrackRank;
   final Map<String, int> recentArtistRank;
   final Map<(String?, String), int> recentAlbumRank;
+  final Map<int, PlaybackEvent> latestOutcome;
 
   static _RecommendationHistory from({
     required Iterable<PlaybackEvent> recentEvents,
@@ -378,9 +424,20 @@ final class _RecommendationHistory {
     final recentTrackRank = <int, int>{};
     final recentArtistRank = <String, int>{};
     final recentAlbumRank = <(String?, String), int>{};
+    final latestOutcome = <int, PlaybackEvent>{};
     var rank = 0;
 
     for (final event in recentEvents) {
+      if (event.type == PlaybackEventType.skipped ||
+          event.type == PlaybackEventType.completed) {
+        final previous = latestOutcome[event.trackId];
+        if (previous == null ||
+            event.occurredAt.isAfter(previous.occurredAt) ||
+            event.occurredAt.isAtSameMomentAs(previous.occurredAt) &&
+                (event.id ?? -1) > (previous.id ?? -1)) {
+          latestOutcome[event.trackId] = event;
+        }
+      }
       if (!_countsAsRecentListening(event.type)) {
         continue;
       }
@@ -405,6 +462,7 @@ final class _RecommendationHistory {
       recentTrackRank: recentTrackRank,
       recentArtistRank: recentArtistRank,
       recentAlbumRank: recentAlbumRank,
+      latestOutcome: latestOutcome,
     );
   }
 

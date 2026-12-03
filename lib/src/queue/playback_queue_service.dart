@@ -1418,6 +1418,11 @@ final class PlaybackQueueService {
       return;
     }
 
+    Duration? listenedDuration;
+    if (_playerService case final PlaybackListeningProgress progress) {
+      listenedDuration = progress.listenedDuration;
+      if (listenedDuration == null) return;
+    }
     final now = _clock();
     try {
       await _playbackEvents.recordEvent(
@@ -1428,6 +1433,7 @@ final class PlaybackQueueService {
           position: position,
           trackDuration: duration,
           waveMode: _state.selectedWaveMode,
+          listenedDuration: listenedDuration,
         ),
       );
     } on Object catch (error) {
