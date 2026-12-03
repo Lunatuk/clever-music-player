@@ -54,7 +54,7 @@ final class RecommendationService {
     final history = _RecommendationHistory.from(
       recentEvents: input.recentEvents,
       tracksById: {
-        for (final track in candidates)
+        for (final track in input.historyTracks ?? candidates)
           if (track.id != null) track.id!: track,
       },
     );
@@ -62,7 +62,7 @@ final class RecommendationService {
 
     for (final track in candidates) {
       final state = track.id == null ? null : input.userStates[track.id];
-      if (_isExcludedByUserState(state)) {
+      if (isExcludedFromRecommendations(state)) {
         continue;
       }
 
@@ -157,7 +157,7 @@ final class RecommendationService {
       );
     }
 
-    final albumKey = _normalizeKey(track.album);
+    final albumKey = recommendationAlbumKey(track);
     final recentAlbumRank =
         albumKey == null ? null : history.recentAlbumRank[albumKey];
     if (recentAlbumRank != null && recentTrackRank != 0) {
@@ -307,18 +307,6 @@ final class RecommendationService {
     return candidates;
   }
 
-  bool _isExcludedByUserState(TrackUserState? state) {
-    if (state == null) {
-      return false;
-    }
-    if (state.isHidden) {
-      return true;
-    }
-
-    final rating = state.rating;
-    return rating != null && rating <= 1;
-  }
-
   double _recentTrackPenalty(int rank) {
     return switch (rank) {
       0 => -100,
@@ -381,7 +369,7 @@ final class _RecommendationHistory {
 
   final Map<int, int> recentTrackRank;
   final Map<String, int> recentArtistRank;
-  final Map<String, int> recentAlbumRank;
+  final Map<(String?, String), int> recentAlbumRank;
 
   static _RecommendationHistory from({
     required Iterable<PlaybackEvent> recentEvents,
@@ -389,7 +377,7 @@ final class _RecommendationHistory {
   }) {
     final recentTrackRank = <int, int>{};
     final recentArtistRank = <String, int>{};
-    final recentAlbumRank = <String, int>{};
+    final recentAlbumRank = <(String?, String), int>{};
     var rank = 0;
 
     for (final event in recentEvents) {
@@ -405,7 +393,7 @@ final class _RecommendationHistory {
         recentArtistRank.putIfAbsent(artistKey, () => rank);
       }
 
-      final albumKey = _normalizeKey(track?.album);
+      final albumKey = recommendationAlbumKey(track);
       if (albumKey != null) {
         recentAlbumRank.putIfAbsent(albumKey, () => rank);
       }
@@ -433,6 +421,18 @@ final class _RecommendationHistory {
         false,
     };
   }
+}
+
+bool isExcludedFromRecommendations(TrackUserState? state) =>
+    state != null && (state.isHidden || (state.rating ?? 5) <= 1);
+
+(String?, String)? recommendationAlbumKey(Track? track) {
+  final album = _normalizeKey(track?.album);
+  if (album == null) return null;
+  return (
+    _normalizeKey(track?.albumArtist) ?? _normalizeKey(track?.artist),
+    album
+  );
 }
 
 String? _normalizeKey(String? value) {

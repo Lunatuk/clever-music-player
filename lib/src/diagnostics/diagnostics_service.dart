@@ -82,6 +82,7 @@ enum DiagnosticEvent {
   audioCandidateSearchFinished,
   libraryPlayContextPrepared,
   androidRecordingReviewFinished,
+  waveSelectionPrepared,
 }
 
 enum DiagnosticField {

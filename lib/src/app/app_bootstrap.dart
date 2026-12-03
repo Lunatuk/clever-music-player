@@ -69,6 +69,14 @@ Future<AppDependencies> bootstrapApplication(
     await database.customSelect('SELECT 1').get();
     final repositories =
         DriftRepositories(database, shareDocumentFeedback: Platform.isAndroid);
+    final audioRevision = switch (Abi.current()) {
+      Abi.windowsX64 => readDesktopAudioRevision,
+      Abi.androidArm64 => readAndroidAudioRevision,
+      _ => null,
+    };
+    final libraryVariants = DriftLibraryVariantRepository(
+        database, repositories.settings,
+        revisionReader: audioRevision);
     final recommendations = RecommendationService(
         tracks: repositories.tracks,
         trackUserState: repositories.trackUserState,
@@ -89,6 +97,7 @@ Future<AppDependencies> bootstrapApplication(
         trackUserState: repositories.trackUserState,
         playbackEvents: repositories.playbackEvents,
         recommendationService: recommendations,
+        libraryVariants: libraryVariants,
         settings: repositories.settings,
         diagnostics: diagnostics);
     owned.add(AppCleanupAction(AppResource.queue, queue.dispose));
@@ -124,17 +133,10 @@ Future<AppDependencies> bootstrapApplication(
       owned.add(AppCleanupAction(AppResource.playbackSession, session.close));
       await session.restoreAndListen();
     }
-    final audioRevision = switch (Abi.current()) {
-      Abi.windowsX64 => readDesktopAudioRevision,
-      Abi.androidArm64 => readAndroidAudioRevision,
-      _ => null,
-    };
     return AppDependencies(
         database: database,
         repositories: repositories,
-        libraryVariants: DriftLibraryVariantRepository(
-            database, repositories.settings,
-            revisionReader: audioRevision),
+        libraryVariants: libraryVariants,
         audioComparison: switch (Abi.current()) {
           Abi.windowsX64 => AudioComparisonService(openDesktopAudioComparison,
               revisionReader: audioRevision, diagnostics: diagnostics),

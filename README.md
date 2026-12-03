@@ -1,9 +1,8 @@
 # Clever Music Player
 
-The current Android release is **0.26.5 (2096)**. Automatic audio review can
-group several versions of one recording, and background library updates
-wait for scrolling to finish.
-The Windows release is **0.26.2 (2093)**. See the
+The current Android and Windows release is **0.27.0 (2097)**. Wave applies
+its repeat guard across eligible tracks and uses confirmed recording groups.
+See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
 Release 0.4.0: Android imports preserve embedded

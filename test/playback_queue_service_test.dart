@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clever_music_player/src/data/drift/app_database.dart';
 import 'package:clever_music_player/src/data/repositories/drift_repositories.dart';
 import 'package:clever_music_player/src/domain/models/models.dart';
+import 'package:clever_music_player/src/domain/models/genre_filter.dart';
 import 'package:clever_music_player/src/domain/repositories/repositories.dart';
 import 'package:clever_music_player/src/player/player_service.dart';
 import 'package:clever_music_player/src/player/player_state.dart';
@@ -10,11 +11,14 @@ import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
 import 'package:clever_music_player/src/library/library_management_service.dart';
+import 'package:clever_music_player/src/library/genre_preferences.dart';
+import 'package:clever_music_player/src/library/library_track_variants.dart';
 import 'package:clever_music_player/src/library/library_scanner_service.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/learning_repository_helpers.dart';
+import 'support/library_variant_repository_fake.dart';
 
 void main() {
   test('selection weights favor negative scores closer to zero', () {
@@ -1988,6 +1992,110 @@ void main() {
     await player.dispose();
   });
 
+  test('wave finds an eligible track beyond the former top twenty', () async {
+    final now = DateTime(2026);
+    final familiar = [
+      for (var i = 1; i <= 25; i++)
+        _track(id: i, title: 'Favorite $i', artist: 'Same artist', now: now),
+    ];
+    final fresh =
+        _track(id: 26, title: 'Fresh', artist: 'Other artist', now: now);
+    final state = _FakeTrackUserStateRepository({
+      for (final track in familiar)
+        track.id!: TrackUserState(
+            trackId: track.id!,
+            isFavorite: true,
+            userScoreBoost: 50,
+            updatedAt: now),
+    });
+    final player = _FakePlayerService();
+    final queue = _queue(
+        player: player,
+        tracks: _FakeTrackRepository([...familiar, fresh]),
+        userState: state,
+        events: _FakePlaybackEventRepository([_started(trackId: 1, now: now)]),
+        now: now);
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+    queue.setWaveMode(WaveMode.favorites);
+    await queue.playSmartNext();
+    expect(player.playedTracks.single, fresh);
+    expect(queue.state.recommendationCandidates.map((item) => item.track),
+        [fresh]);
+  });
+
+  test('wave uses one eligible version and shares its recording cooldown',
+      () async {
+    final now = DateTime(2026);
+    final original =
+        _track(id: 1, title: 'Original', artist: 'Original artist', now: now)
+            .copyWith(genre: 'jazz');
+    final version =
+        _track(id: 2, title: 'Reissue', artist: 'Different credit', now: now)
+            .copyWith(genre: 'rock');
+    final fresh =
+        _track(id: 3, title: 'Original', artist: 'Another artist', now: now)
+            .copyWith(filePath: '/another/Original.flac', genre: 'rock');
+    final key = '2:${'a' * 64}';
+    final variants =
+        FakeLibraryVariantRepository({}, audioMatches: {1: key, 2: key});
+    await variants.setPreferred(audioVariantIdentity(key), 1);
+    final states = _FakeTrackUserStateRepository({
+      2: TrackUserState(trackId: 2, isFavorite: true, updatedAt: now),
+    });
+    final player = _FakePlayerService();
+    final queue = _queue(
+        player: player,
+        tracks: _FakeTrackRepository([original, version, fresh]),
+        libraryVariants: variants,
+        userState: states,
+        now: now);
+    addTearDown(variants.close);
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+    await queue.playSmartNext();
+    expect(queue.state.recommendationCandidates.map((item) => item.track.id),
+        unorderedEquals([1, 3]));
+    await player.playTrack(original);
+    await queue.genres
+        .update(GenreScope.wave, const GenreFilter(included: {'rock'}));
+    await queue.playSmartNext();
+    expect(player.playedTracks.last, fresh);
+    await states
+        .upsertState(TrackUserState(trackId: 1, rating: 1, updatedAt: now));
+    await queue.playSmartNext();
+    expect(player.playedTracks.last, fresh);
+    expect(queue.state.recommendationCandidates.map((item) => item.track),
+        [fresh]);
+  });
+
+  test('wave distinguishes albums with identical names by album artist',
+      () async {
+    final now = DateTime(2026);
+    final original = _track(
+        id: 1, title: 'Played', artist: 'A', album: 'Greatest Hits', now: now);
+    final other = _track(
+        id: 2,
+        title: 'Unplayed',
+        artist: 'B',
+        album: 'Greatest Hits',
+        now: now);
+    final player = _FakePlayerService();
+    final queue = _queue(
+        player: player,
+        tracks: _FakeTrackRepository([original, other]),
+        events: _FakePlaybackEventRepository([_started(trackId: 1, now: now)]),
+        now: now);
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+    await queue.playSmartNext();
+    expect(player.playedTracks.single, other);
+    expect(
+        queue.state.lastRecommendationResult?.reasons
+            .map((reason) => reason.code),
+        isNot(contains('album_repeat_penalty')));
+  });
+
   test('same recent artist and album are avoided when alternatives exist',
       () async {
     final now = DateTime(2026);
@@ -2011,7 +2119,7 @@ void main() {
       artist: 'Other Artist',
       album: 'Shared Album',
       now: now,
-    );
+    ).copyWith(albumArtist: 'Shared Artist');
     final fresh = _track(
       id: 4,
       title: 'Fresh',
@@ -3015,6 +3123,7 @@ PlaybackQueueService _queue({
   required _FakeTrackRepository tracks,
   _FakeTrackUserStateRepository? userState,
   _FakePlaybackEventRepository? events,
+  LibraryVariantRepository? libraryVariants,
   required DateTime now,
   double Function()? randomDouble,
 }) {
@@ -3033,6 +3142,7 @@ PlaybackQueueService _queue({
     trackUserState: stateRepository,
     playbackEvents: eventRepository,
     recommendationService: recommendation,
+    libraryVariants: libraryVariants,
     clock: () => now,
     randomDouble: randomDouble ?? () => 0,
   );

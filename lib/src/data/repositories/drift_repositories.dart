@@ -200,6 +200,7 @@ final class DriftTrackRepository
         ObservedTrackHashRepository,
         TrackImportRepository,
         TrackExternalIdentityCountRepository,
+        TrackLibrarySnapshotRepository,
         TrackLibraryCountRepository {
   const DriftTrackRepository(this._database);
 
@@ -544,6 +545,12 @@ final class DriftTrackRepository
 
     return row == null ? null : trackFromRow(row);
   }
+
+  @override
+  Future<List<Track>> listAvailableTracks() => _selectTracks(
+        includeMissing: false,
+        includeDisabledFolders: false,
+      ).get().then(_tracksFromJoinedRows);
 
   @override
   Future<List<Track>> listTracks({
@@ -1257,13 +1264,16 @@ final class DriftTrackUserStateRepository implements TrackUserStateRepository {
       return _readDocumentStates(await _documentStates().get()).forTracks(ids);
     }
 
-    final rows = await (_database.select(_database.trackUserStates)
-          ..where((table) => table.trackId.isIn(ids)))
-        .get();
-
-    return {
-      for (final row in rows) row.trackId: trackUserStateFromRow(row),
-    };
+    final states = <int, TrackUserState>{};
+    for (final chunk in _chunks(ids, 512)) {
+      final rows = await (_database.select(_database.trackUserStates)
+            ..where((table) => table.trackId.isIn(chunk)))
+          .get();
+      for (final row in rows) {
+        states[row.trackId] = trackUserStateFromRow(row);
+      }
+    }
+    return states;
   }
 
   @override

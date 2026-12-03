@@ -76,7 +76,8 @@ List<LibraryTrackVariants> groupLibraryTrackVersions(
       continue;
     }
     final preferredId = evidence.preferred[entry.key];
-    final representative = _representative(versions, preferredId, evidence);
+    final representative =
+        selectLibraryTrackVersion(versions, preferredId, evidence);
     final distinct = withoutExactTrackCopies(versions,
         preferEquivalent: (candidate) => candidate == representative);
     // The existing exact-copy control already handles byte-identical files.
@@ -220,7 +221,7 @@ bool _durationsAgree(List<Track> tracks) {
   return durations.last - durations.first <= 2000;
 }
 
-Track _representative(
+Track selectLibraryTrackVersion(
     List<Track> tracks, int? preferredId, LibraryVariantEvidence evidence) {
   final available = tracks.where((track) => !track.isMissing).toList();
   final candidates = available.isEmpty ? tracks : available;

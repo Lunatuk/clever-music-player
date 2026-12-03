@@ -13,11 +13,13 @@ final class RecommendationInput {
     required this.limit,
     required this.generatedAt,
     this.genrePreference = const GenreFilter(),
+    this.historyTracks,
   })  : tracks = List.unmodifiable(tracks),
         userStates = Map.unmodifiable(userStates),
         recentEvents = List.unmodifiable(recentEvents);
 
   final List<Track> tracks;
+  final List<Track>? historyTracks;
   final Map<int, TrackUserState> userStates;
   final List<PlaybackEvent> recentEvents;
   final WaveMode waveMode;

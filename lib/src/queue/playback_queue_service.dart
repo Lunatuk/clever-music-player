@@ -9,7 +9,9 @@ import '../domain/models/audio_document_identity.dart';
 import '../domain/models/genre_filter.dart';
 import '../domain/models/models.dart';
 import '../domain/repositories/repositories.dart';
+import '../library/file_content_hasher.dart';
 import '../library/genre_preferences.dart';
+import '../library/library_track_variants.dart';
 import '../player/player_service.dart';
 import '../player/playback_transitions.dart';
 import '../player/player_state.dart';
@@ -135,6 +137,7 @@ final class PlaybackQueueService {
     required TrackUserStateRepository trackUserState,
     required PlaybackEventRepository playbackEvents,
     required RecommendationService recommendationService,
+    LibraryVariantRepository? libraryVariants,
     this.diagnostics = const NoopDiagnosticsService(),
     SettingsRepository? settings,
     DateTime Function()? clock,
@@ -144,6 +147,7 @@ final class PlaybackQueueService {
         _trackUserState = trackUserState,
         _playbackEvents = playbackEvents,
         _recommendationService = recommendationService,
+        _libraryVariants = libraryVariants,
         _clock = clock ?? DateTime.now,
         _randomDouble = randomDouble ?? Random().nextDouble,
         genres = GenrePreferences(settings) {
@@ -170,6 +174,10 @@ final class PlaybackQueueService {
   final TrackUserStateRepository _trackUserState;
   final PlaybackEventRepository _playbackEvents;
   final RecommendationService _recommendationService;
+  final LibraryVariantRepository? _libraryVariants;
+  StreamSubscription<LibraryVariantEvidence>? _waveVariantSubscription;
+  LibraryVariantEvidence _waveEvidence = const LibraryVariantEvidence();
+  Future<void>? _initialWaveEvidence;
   final DateTime Function() _clock;
   final double Function() _randomDouble;
   final GenrePreferences genres;
@@ -683,6 +691,7 @@ final class PlaybackQueueService {
         await _transitions?.prepareNextTrack(null);
       },
       _playerSubscription.cancel,
+      () async => _waveVariantSubscription?.cancel(),
       _operations.drain,
       genres.close,
       _stateController.close,
@@ -883,21 +892,60 @@ final class PlaybackQueueService {
   }
 
   Future<_WaveSelection> _selectWaveTrack() async {
+    final timer = Stopwatch()..start();
+    _watchWaveEvidence();
     final tracks = await _listAvailableTracks();
+    await _initialWaveEvidence;
     while (!_isDisposed) {
       final filter = _waveGenres;
+      final evidence = _waveEvidence;
       try {
-        final selection = await _selectWaveFrom(tracks, filter);
-        if (identical(filter, _waveGenres)) return selection;
+        final selection = await _selectWaveFrom(tracks, filter, evidence);
+        if (identical(filter, _waveGenres) &&
+            identical(evidence, _waveEvidence)) {
+          diagnostics.record(DiagnosticEvent.waveSelectionPrepared, fields: {
+            DiagnosticField.elapsedMs: timer.elapsedMilliseconds,
+            DiagnosticField.candidateCount: tracks.length,
+            DiagnosticField.candidateChecked:
+                selection.selected.candidatesConsidered,
+          });
+          return selection;
+        }
       } on _NoWaveSelection {
-        if (identical(filter, _waveGenres)) rethrow;
+        if (identical(filter, _waveGenres) &&
+            identical(evidence, _waveEvidence)) {
+          rethrow;
+        }
       }
     }
     throw const _ObsoleteAutomaticAdvance();
   }
 
-  Future<_WaveSelection> _selectWaveFrom(
-      List<Track> tracks, GenreFilter filter) async {
+  void _watchWaveEvidence() {
+    final repository = _libraryVariants;
+    if (repository == null || _waveVariantSubscription != null) return;
+    final ready = Completer<void>();
+    // Revision checks can touch SAF storage. Let playback proceed with the
+    // available evidence if the first snapshot takes longer to validate.
+    _initialWaveEvidence = ready.future
+        .timeout(const Duration(milliseconds: 100), onTimeout: () {});
+    _waveVariantSubscription = repository.watchEvidence().listen((evidence) {
+      _waveEvidence = evidence;
+      if (!ready.isCompleted) ready.complete();
+      if (_nextPlan?.usesWave ?? _nextPlanState != null) {
+        _invalidateNextPreparation();
+        unawaited(_transitions?.prepareNextTrack(null));
+      }
+    }, onError: (Object error) {
+      if (!ready.isCompleted) ready.complete();
+      diagnostics.record(DiagnosticEvent.libraryOperationFailed, error: error);
+    }, onDone: () {
+      if (!ready.isCompleted) ready.complete();
+    });
+  }
+
+  Future<_WaveSelection> _selectWaveFrom(List<Track> tracks, GenreFilter filter,
+      LibraryVariantEvidence evidence) async {
     final availableTracks = tracks
         .where(
           (track) =>
@@ -911,14 +959,54 @@ final class PlaybackQueueService {
           ? 'Нет треков, подходящих под жанровый фильтр «Волны».'
           : 'В библиотеке нет треков, доступных для воспроизведения.');
     }
-    final states = await _trackUserState.findByTrackIds(
-        availableTracks.map((track) => track.id).whereType<int>());
+    final groups = groupLibraryTrackVersions(tracks, evidence,
+        showExactCopies: false, showMissingTracks: false);
+    final groupById = {
+      for (final group in groups)
+        for (final member in group.sourceTracks)
+          if (member.id case final id?) id: group,
+    };
+    final candidatesByGroup = <LibraryTrackVariants, List<Track>>{};
+    final ungrouped = <Track>[];
+    for (final track in availableTracks) {
+      final group = groupById[track.id];
+      if (group == null) {
+        ungrouped.add(track);
+      } else {
+        (candidatesByGroup[group] ??= []).add(track);
+      }
+    }
+    final states = await _trackUserState.findByTrackIds({
+      for (final track in ungrouped)
+        if (track.id case final id?) id,
+      for (final group in candidatesByGroup.keys)
+        for (final track in group.sourceTracks)
+          if (track.id case final id?) id,
+    });
     if (_isDisposed) throw const _ObsoleteAutomaticAdvance();
     final recentEvents = await _playbackEvents.recentEvents(limit: 50);
     if (_isDisposed) throw const _ObsoleteAutomaticAdvance();
+    final recentIds = recentEvents.map((event) => event.trackId).toSet();
+    final historyTracks =
+        tracks.where((track) => recentIds.contains(track.id)).toList();
+    final candidates = [
+      for (final track in ungrouped)
+        if (!isExcludedFromRecommendations(states[track.id])) track,
+      for (final entry in candidatesByGroup.entries)
+        if (!entry.key.sourceTracks
+            .any((track) => isExcludedFromRecommendations(states[track.id])))
+          selectLibraryTrackVersion(
+              entry.value, entry.key.preferredId, evidence),
+    ];
+    final guarded = _applyRepeatGuard(
+        candidates: candidates,
+        recentEvents: recentEvents,
+        tracks: historyTracks,
+        groupById: groupById);
     final recommendations = _recommendationService.recommendFromInput(
         RecommendationInput(
-            tracks: availableTracks,
+            tracks: guarded.candidates,
+            historyTracks: historyTracks,
             userStates: states,
             recentEvents: recentEvents,
             waveMode: _state.selectedWaveMode,
@@ -929,11 +1017,7 @@ final class PlaybackQueueService {
       throw const _NoWaveSelection(
           'Нет треков, подходящих под текущие настройки волны.');
     }
-    final guarded = _applyRepeatGuard(
-        recommendations: recommendations,
-        recentEvents: recentEvents,
-        tracks: availableTracks);
-    final pool = buildWeightedSelectionPoolResult(guarded.candidates);
+    final pool = buildWeightedSelectionPoolResult(recommendations);
     return _WaveSelection(_selectWeightedRecommendation(pool.candidates),
         pool.candidates, guarded.message, pool.message);
   }
@@ -1364,9 +1448,10 @@ final class PlaybackQueueService {
   }
 
   _RepeatGuardResult _applyRepeatGuard({
-    required List<RecommendationResult> recommendations,
+    required List<Track> candidates,
     required List<PlaybackEvent> recentEvents,
     required List<Track> tracks,
+    required Map<int, LibraryTrackVariants> groupById,
   }) {
     final effectiveCurrentTrack =
         _playerService.currentTrack ?? _state.currentTrack;
@@ -1374,90 +1459,39 @@ final class PlaybackQueueService {
       currentTrack: effectiveCurrentTrack,
       recentEvents: recentEvents,
       tracks: tracks,
+      groupById: groupById,
     );
 
-    List<RecommendationResult> filter({
-      required bool allowCurrentTrack,
-      required bool allowRecentTracks,
-      required bool allowRecentArtistAlbum,
-    }) {
-      return recommendations.where((recommendation) {
-        final track = recommendation.track;
-        if (!allowCurrentTrack && signals.isCurrentTrack(track)) {
-          return false;
-        }
-        if (!allowRecentTracks && signals.isRecentTrack(track)) {
-          return false;
-        }
-        if (!allowRecentArtistAlbum &&
-            (signals.isRecentArtist(track) || signals.isRecentAlbum(track))) {
-          return false;
-        }
-        return true;
-      }).toList(growable: false);
+    // Keep the least repetitive tier present anywhere in the eligible pool.
+    var bestTier = 3;
+    final guarded = <Track>[];
+    for (final track in candidates) {
+      final tier = signals.tierFor(track);
+      if (tier > bestTier) continue;
+      if (tier < bestTier) {
+        bestTier = tier;
+        guarded.clear();
+      }
+      guarded.add(track);
     }
-
-    final strict = filter(
-      allowCurrentTrack: false,
-      allowRecentTracks: false,
-      allowRecentArtistAlbum: false,
-    );
-    if (strict.isNotEmpty) {
-      return _RepeatGuardResult(
-        candidates: strict,
-        filteredCount: recommendations.length - strict.length,
-      );
-    }
-
-    final allowArtistAlbum = filter(
-      allowCurrentTrack: false,
-      allowRecentTracks: false,
-      allowRecentArtistAlbum: true,
-    );
-    if (allowArtistAlbum.isNotEmpty) {
-      return _RepeatGuardResult(
-        candidates: allowArtistAlbum,
-        filteredCount: recommendations.length - allowArtistAlbum.length,
-      );
-    }
-
-    final allowRecentTracks = filter(
-      allowCurrentTrack: false,
-      allowRecentTracks: true,
-      allowRecentArtistAlbum: true,
-    );
-    if (allowRecentTracks.isNotEmpty) {
-      return _RepeatGuardResult(
-        candidates: allowRecentTracks,
-        filteredCount: recommendations.length - allowRecentTracks.length,
-      );
-    }
-
     return _RepeatGuardResult(
-      candidates: recommendations,
-      filteredCount: 0,
+      candidates: guarded,
+      filteredCount: candidates.length - guarded.length,
     );
   }
 
   Future<List<Track>> _listAvailableTracks() async {
-    const pageSize = 500;
-    final available = <Track>[];
-    var offset = 0;
-
-    while (!_isDisposed) {
-      final page = await _tracks.listTracks(limit: pageSize, offset: offset);
-      if (_isDisposed) break;
-      if (page.isEmpty) {
-        break;
-      }
-
-      available.addAll(page.where((track) => !track.isMissing));
-      if (page.length < pageSize) {
-        break;
-      }
-      offset += page.length;
+    if (_isDisposed) return const [];
+    if (_tracks case final TrackLibrarySnapshotRepository repository) {
+      return repository.listAvailableTracks();
     }
-
+    final available = <Track>[];
+    const pageSize = 500;
+    for (var offset = 0; !_isDisposed; offset += pageSize) {
+      final page = await _tracks.listTracks(limit: pageSize, offset: offset);
+      available.addAll(page.where((track) => !track.isMissing));
+      if (page.length < pageSize) break;
+    }
     return available;
   }
 
@@ -1803,7 +1837,7 @@ final class PlaybackQueueService {
       _playlistShuffleBag = const [];
       if (!_state.isWaveEnabled) _emit(_state.copyWith(isWaveEnabled: true));
       await _playWaveSelection(selection);
-    });
+    }, usesWave: true);
   }
 
   Object _trackKey(Track track) {
@@ -1916,7 +1950,7 @@ final class _RepeatGuardResult {
     required this.filteredCount,
   });
 
-  final List<RecommendationResult> candidates;
+  final List<Track> candidates;
   final int filteredCount;
 
   String? get message {
@@ -1934,17 +1968,20 @@ final class _RepeatGuardSignals {
     required this.recentTrackKeys,
     required this.recentArtistKeys,
     required this.recentAlbumKeys,
+    required this.groupById,
   });
 
   final Object? currentTrackKey;
   final Set<Object> recentTrackKeys;
   final Set<String> recentArtistKeys;
-  final Set<String> recentAlbumKeys;
+  final Set<(String?, String)> recentAlbumKeys;
+  final Map<int, LibraryTrackVariants> groupById;
 
   static _RepeatGuardSignals from({
     required Track? currentTrack,
     required Iterable<PlaybackEvent> recentEvents,
     required Iterable<Track> tracks,
+    required Map<int, LibraryTrackVariants> groupById,
   }) {
     final tracksById = {
       for (final track in tracks)
@@ -1952,15 +1989,16 @@ final class _RepeatGuardSignals {
     };
     final recentTrackKeys = <Object>{};
     final recentArtistKeys = <String>{};
-    final recentAlbumKeys = <String>{};
+    final recentAlbumKeys = <(String?, String)>{};
 
     void addArtistAlbum(Track? track) {
-      final artistKey = _normalizedMetadataKey(track?.artist);
+      final artistKey =
+          _normalizedMetadataKey(track?.artist ?? track?.albumArtist);
       if (artistKey != null && recentArtistKeys.length < 2) {
         recentArtistKeys.add(artistKey);
       }
 
-      final albumKey = _normalizedMetadataKey(track?.album);
+      final albumKey = recommendationAlbumKey(track);
       if (albumKey != null && recentAlbumKeys.length < 2) {
         recentAlbumKeys.add(albumKey);
       }
@@ -1975,7 +2013,9 @@ final class _RepeatGuardSignals {
 
       final track = tracksById[event.trackId];
       if (recentTrackKeys.length < 3) {
-        recentTrackKeys.add(track == null ? event.trackId : _trackKey(track));
+        recentTrackKeys.add(track == null
+            ? event.trackId
+            : _waveRecordingKey(track, groupById));
       }
       addArtistAlbum(track);
 
@@ -1987,29 +2027,27 @@ final class _RepeatGuardSignals {
     }
 
     return _RepeatGuardSignals(
-      currentTrackKey: currentTrack == null ? null : _trackKey(currentTrack),
+      currentTrackKey: currentTrack == null
+          ? null
+          : _waveRecordingKey(currentTrack, groupById),
       recentTrackKeys: recentTrackKeys,
       recentArtistKeys: recentArtistKeys,
       recentAlbumKeys: recentAlbumKeys,
+      groupById: groupById,
     );
   }
 
-  bool isCurrentTrack(Track track) {
-    return currentTrackKey != null && _trackKey(track) == currentTrackKey;
-  }
-
-  bool isRecentTrack(Track track) {
-    return recentTrackKeys.contains(_trackKey(track));
-  }
-
-  bool isRecentArtist(Track track) {
-    final artistKey = _normalizedMetadataKey(track.artist);
-    return artistKey != null && recentArtistKeys.contains(artistKey);
-  }
-
-  bool isRecentAlbum(Track track) {
-    final albumKey = _normalizedMetadataKey(track.album);
-    return albumKey != null && recentAlbumKeys.contains(albumKey);
+  int tierFor(Track track) {
+    final key = _waveRecordingKey(track, groupById);
+    if (key == currentTrackKey) return 3;
+    if (recentTrackKeys.contains(key)) return 2;
+    final artistKey = _normalizedMetadataKey(track.artist ?? track.albumArtist);
+    final albumKey = recommendationAlbumKey(track);
+    if (recentArtistKeys.contains(artistKey) ||
+        recentAlbumKeys.contains(albumKey)) {
+      return 1;
+    }
+    return 0;
   }
 
   static bool _countsAsRecentListening(PlaybackEventType type) {
@@ -2027,9 +2065,14 @@ final class _RepeatGuardSignals {
   }
 }
 
-Object _trackKey(Track track) {
-  return track.id ?? track.filePath;
-}
+Object _waveRecordingKey(
+        Track track, Map<int, LibraryTrackVariants> groupById) =>
+    groupById[track.id]?.identity ??
+    verifiedFileContentKey(track.contentHash,
+        expectedSizeBytes: track.fileSizeBytes) ??
+    audioDocumentIdentity(track.filePath) ??
+    track.id ??
+    track.filePath;
 
 String? _normalizedMetadataKey(String? value) {
   final normalized = value?.trim().toLowerCase();
@@ -2040,10 +2083,12 @@ String? _normalizedMetadataKey(String? value) {
 }
 
 final class _NextTrackPlan {
-  const _NextTrackPlan(this.track, this.commit, {this.repeatsCurrent = false});
+  const _NextTrackPlan(this.track, this.commit,
+      {this.repeatsCurrent = false, this.usesWave = false});
   final Track track;
   final Future<void> Function() commit;
   final bool repeatsCurrent;
+  final bool usesWave;
 }
 
 final class _NextSelectionSnapshot {
