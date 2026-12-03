@@ -20,7 +20,7 @@ void main() {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
-      return Uint8List.fromList([0, 0, 12, 130]);
+      return Uint8List.fromList([0, 0, 12, ...List.filled(12, 130)]);
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final track = Track.fromSource(
@@ -47,8 +47,7 @@ void main() {
     expect(quiet, lessThan(.01));
     player.position = const Duration(milliseconds: 150);
     final firstLoudFrame = levelAt(1210);
-    expect(firstLoudFrame, greaterThan(quiet));
-    expect(firstLoudFrame - quiet, lessThan(.08));
+    expect((firstLoudFrame - quiet).abs(), lessThan(.08));
     for (var frame = 1220; frame < 1600; frame += 10) {
       levelAt(frame);
     }
@@ -61,11 +60,54 @@ void main() {
     expect(calls, hasLength(1));
   });
 
+  testWidgets('wave follows sound between sparse position updates',
+      (tester) async {
+    const channel =
+        MethodChannel('dev.lunatuk.clever_music_player/wave_levels');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,
+        (_) async => Uint8List.fromList([0, 0, 0, 0, ...List.filled(16, 160)]));
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final track = Track.fromSource(
+        source: ContentUriAudioSource('content://test/steady-wave'),
+        title: 'Wave QA',
+        addedAt: DateTime(2026),
+        updatedAt: DateTime(2026));
+    final player = _TestPlayhead();
+    final audio = AndroidWaveAudio()..sync(track, player, enabled: true);
+    addTearDown(audio.dispose);
+    await tester.pump();
+
+    var frame = 0;
+    double tick() => audio.level(Duration(milliseconds: frame += 16));
+    for (var i = 0; i < 65; i++) {
+      tick();
+    }
+    expect(tick(), lessThan(.02));
+    player.position = const Duration(milliseconds: 100);
+    // The next reported position is still at 100 ms, but the louder samples
+    // begin at 200 ms and are reached by the visual clock in between reports.
+    final rising = List.generate(13, (_) => tick());
+    expect(rising.last, greaterThan(.3));
+    for (var i = 1; i < rising.length; i++) {
+      expect((rising[i] - rising[i - 1]).abs(), lessThan(.09));
+    }
+    player.position = Duration.zero;
+    final before = tick();
+    for (var i = 0; i < 25; i++) {
+      tick();
+    }
+    expect(tick(), lessThan(before * .5));
+    audio.dispose();
+  });
+
   testWidgets(
       'water moves while playing, settles on pause and uses the current accent',
       (tester) async {
     Future<void> surface(bool playing,
-            {int accent = 0x62abdc, bool reduced = false}) =>
+            {int accent = 0x62abdc,
+            bool reduced = false,
+            bool visible = true}) =>
         tester.pumpWidget(MaterialApp(
           theme: createAppearanceTheme(
               AppearanceSettings(accentRgb: accent), Brightness.dark),
@@ -77,7 +119,9 @@ void main() {
               child: SizedBox(
                   width: 100,
                   height: 100,
-                  child: AndroidWaveSurface(playing: playing))),
+                  child: TickerMode(
+                      enabled: visible,
+                      child: AndroidWaveSurface(playing: playing)))),
         ));
     Future<Uint8List> raster() async {
       final customPaint = tester.widget<CustomPaint>(
@@ -105,6 +149,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 450));
     expect(listEquals(moving, await raster()), isFalse);
 
+    await surface(true, visible: false);
+    await tester.pumpAndSettle();
+    expect(listEquals(calm, await raster()), isTrue);
+    await surface(true);
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(listEquals(calm, await raster()), isFalse);
     await surface(false);
     await tester.pumpAndSettle();
     expect(listEquals(calm, await raster()), isTrue);

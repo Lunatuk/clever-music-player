@@ -288,11 +288,6 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
                           : () => _command(widget.queue.playSmartNext),
                       child: const Text('Запустить волну'),
                     ),
-                  if (busy)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(32, 12, 32, 0),
-                      child: LinearProgressIndicator(minHeight: 2),
-                    ),
                   if (unavailable != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
@@ -327,6 +322,21 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
             ),
           ),
         ),
+        if (busy)
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: LinearProgressIndicator(
+                  key: ValueKey('android-wave-loading'),
+                  minHeight: 2,
+                  semanticsLabel: 'Подготовка трека',
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

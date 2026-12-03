@@ -22,6 +22,10 @@ final class AndroidWaveAudio {
   static const _idleLevel = .13;
   double _level = _idleLevel;
   Duration? _lastFrame;
+  int? _sampleUs;
+  int _sampleFrameUs = 0;
+  double _visualPositionUs = 0;
+  bool _advancing = false;
 
   void sync(Track? track, PlayerService? player, {required bool enabled}) {
     final source = track == null || !track.filePath.startsWith('content://')
@@ -47,21 +51,57 @@ final class AndroidWaveAudio {
     if (elapsed == null || player == null || _timer == null) return _level;
     final frame = _lastFrame;
     _lastFrame = elapsed;
-    if (frame == null || elapsed <= frame) return _level;
-    final target = _levelAt(player.position);
-    final dt = math.min(50, (elapsed - frame).inMicroseconds / 1000);
-    final timeConstant = target > _level ? 105 : 315;
+    if (frame == null || elapsed < frame) {
+      _sampleUs = null;
+      return _level;
+    }
+    if (elapsed == frame) return _level;
+    final frameUs = elapsed.inMicroseconds - frame.inMicroseconds;
+    final positionUs =
+        _interpolatePosition(player.position, elapsed.inMicroseconds, frameUs);
+    final target = _levelAt(positionUs / 1000);
+    final dt = math.min(50, frameUs / 1000);
+    final timeConstant = target > _level ? 145 : 390;
     _level += (target - _level) * (1 - math.exp(-dt / timeConstant));
     return _level;
   }
 
-  double _levelAt(Duration position) {
-    final positionMs = math.max(0, position.inMicroseconds / 1000);
-    final window = position.inMilliseconds ~/ _windowMs * _windowMs;
+  double _interpolatePosition(Duration position, int elapsedUs, int frameUs) {
+    // Position updates arrive less often than frames. Advance between samples
+    // and distribute small corrections over several frames. A seek reanchors.
+    const maxLeadUs = 220000;
+    final sampleUs = math.max(0, position.inMicroseconds);
+    final previous = _sampleUs;
+    if (sampleUs != previous) {
+      _sampleUs = sampleUs;
+      _sampleFrameUs = elapsedUs;
+      if (previous == null ||
+          sampleUs < previous ||
+          (sampleUs - _visualPositionUs).abs() > 300000) {
+        _visualPositionUs = sampleUs.toDouble();
+        _advancing = false;
+      } else {
+        _advancing = true;
+      }
+    }
+    if (_advancing) {
+      final expected =
+          sampleUs + math.min(maxLeadUs, elapsedUs - _sampleFrameUs);
+      final predicted = _visualPositionUs + frameUs;
+      final correction =
+          (expected - predicted) * math.min(.4, frameUs / 160000);
+      _visualPositionUs = math.max(_visualPositionUs,
+          math.min(sampleUs + maxLeadUs.toDouble(), predicted + correction));
+    }
+    return _visualPositionUs;
+  }
+
+  double _levelAt(double positionMs) {
+    final window = positionMs ~/ _windowMs * _windowMs;
     final key = _windows.containsKey(window) ? window : window - _windowMs;
     final bins = _windows[key];
     final index = (positionMs - key) ~/ _binMs;
-    if (bins == null || index >= bins.length) return _idleLevel;
+    if (bins == null || index < 0 || index >= bins.length) return _idleLevel;
     final fraction = (positionMs % _binMs) / _binMs;
     final current = bins[index] / 255;
     final next = bins[math.min(index + 1, bins.length - 1)] / 255;

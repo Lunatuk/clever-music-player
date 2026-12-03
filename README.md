@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.27.1 (2098)**. Wave reads
-and ranks candidates in a background isolate to keep the interface responsive.
+The current Android and Windows release is **0.27.2 (2099)**. The Android
+Wave animation uses a lighter renderer and follows audio with smoother motion.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

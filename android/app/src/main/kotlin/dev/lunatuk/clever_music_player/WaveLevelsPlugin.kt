@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -22,7 +23,12 @@ import kotlin.math.sqrt
 internal class WaveLevelsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private class Read(val id: Int) { val cancelled = AtomicBoolean(false) }
 
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            task.run()
+        }, "wave-levels")
+    }
     private val main = Handler(Looper.getMainLooper())
     private val active = AtomicReference<Read?>()
     private lateinit var context: Context
