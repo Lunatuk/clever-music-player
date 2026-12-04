@@ -1,9 +1,9 @@
 # Clever Music Player
 
-The current release is **0.31.1 (2107)**. Android manual library updates use
-a persisted download job with a regular progress notification. The app also
-offers an opt-in performance capture for diagnosing UI stalls.
-See the
+The current release is **0.31.2 (2108)**. Reopening My Music on Windows
+restores the library and its grouped track versions. Android manual library
+updates use a persisted download job with a regular progress notification.
+The app also offers an opt-in performance capture for diagnosing UI stalls. See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
 Release 0.4.0: Android imports preserve embedded

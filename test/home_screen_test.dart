@@ -177,6 +177,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('desktop library reloads versions when reopened', (tester) async {
+    await _setLargeSurface(tester);
+    final identity = ExternalTrackIdentity(
+        provider: 'yandex_music', externalId: '41', variantKey: '13');
+    final variants = FakeLibraryVariantRepository({
+      1: {identity},
+      2: {identity},
+    });
+    addTearDown(variants.close);
+    final fixture = await _HomeScreenFixture.create(
+      libraryVariants: variants,
+      seedTracks: [
+        _testTrack(id: 1, title: 'Andromeda'),
+        _testTrack(id: 2, title: 'Alternate title'),
+      ],
+    );
+    _addFixtureTearDown(tester, fixture);
+    await fixture.pump(tester);
+    final music = find.byKey(const ValueKey('nav-music'));
+    final wave = find.byKey(const ValueKey('nav-wave'));
+    final group = find.byTooltip('Варианты трека (2)');
+    await tester.tap(music);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Alternate title');
+    await tester.pumpAndSettle();
+    expect(group, findsOneWidget);
+
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    await tester.tap(music);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(group, findsOneWidget);
+    expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller?.text,
+        'Alternate title');
+
+    await tester.tap(wave);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(music);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(group, findsOneWidget);
+  });
+
   testWidgets(
       'scan progress survives navigation and can stop without pausing music',
       (tester) async {

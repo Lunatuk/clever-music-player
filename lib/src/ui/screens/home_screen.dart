@@ -150,11 +150,7 @@ final class _HomeScreenState extends State<HomeScreen> {
           playerService: dependencies.playerService,
           queueService: dependencies.playbackQueue,
           tracksStream: _activeTracksStream!,
-          onOpenSettings: () {
-            setState(() {
-              _selectedPageIndex = _settingsPageIndex;
-            });
-          },
+          onOpenSettings: () => _selectPage(_settingsPageIndex),
         ),
       ),
       body: SafeArea(
@@ -251,7 +247,9 @@ final class _HomeScreenState extends State<HomeScreen> {
         .distinct(_isSamePagePlayerState)
         .asBroadcastStream();
     _userStatesStream = null;
-    _variantEvidenceStream = dependencies.libraryVariants?.watchEvidence();
+    _variantEvidenceStream = _selectedPageIndex == _myMusicPageIndex
+        ? dependencies.libraryVariants?.watchEvidence()
+        : null;
     _userStateTrackIds = const [];
     _clearVisibleTracksCache();
   }
@@ -537,6 +535,11 @@ final class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(() {
+      // AnimatedSwitcher can still hold the outgoing library page and its
+      // subscription. Each incoming page needs its own single-use stream.
+      _variantEvidenceStream = pageIndex == _myMusicPageIndex
+          ? _streamDependencies?.libraryVariants?.watchEvidence()
+          : null;
       _selectedPageIndex = pageIndex;
     });
   }
