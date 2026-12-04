@@ -7,7 +7,7 @@ import '../queue/playback_queue_service.dart';
 import 'android_playlists_screen.dart';
 import 'android_track_editor.dart';
 
-enum _TrackAction { like, dislike, playNext, queue, playlist, edit }
+enum _TrackAction { like, dislike, playNext, queue, playlist, edit, explain }
 
 TrackFeedback? androidTrackFeedback(TrackUserState? state) {
   if (state?.isHidden == true) return TrackFeedback.dislike;
@@ -23,6 +23,7 @@ final class AndroidTrackActions extends StatelessWidget {
     this.playlists,
     this.editor,
     this.nowPlaying = false,
+    this.onExplainRecommendation,
   });
 
   final Track track;
@@ -31,6 +32,7 @@ final class AndroidTrackActions extends StatelessWidget {
   final PlaylistRepository? playlists;
   final AndroidTrackEditor? editor;
   final bool nowPlaying;
+  final VoidCallback? onExplainRecommendation;
 
   Future<void> _apply(BuildContext context, _TrackAction action) async {
     try {
@@ -47,6 +49,9 @@ final class AndroidTrackActions extends StatelessWidget {
           return;
         case _TrackAction.edit:
           await editor?.open(context, track);
+          return;
+        case _TrackAction.explain:
+          onExplainRecommendation?.call();
           return;
       }
       if (queue.state.lastError != null) {
@@ -77,6 +82,9 @@ final class AndroidTrackActions extends StatelessWidget {
       }),
       onSelected: (action) => _apply(context, action),
       itemBuilder: (_) => [
+        if (onExplainRecommendation != null)
+          const PopupMenuItem(
+              value: _TrackAction.explain, child: Text('Почему этот трек?')),
         PopupMenuItem(
           value: _TrackAction.like,
           child: Text(feedback == TrackFeedback.like

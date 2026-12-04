@@ -1,7 +1,8 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.29.2 (2104)**. Wave spaces
-out both lead and featured artists when other tracks match the filters.
+The current Android and Windows release is **0.30.0 (2105)**. Wave can draw
+from eligible tracks outside its highest-ranked pool. On Android, the track
+menu explains why Wave chose the current track.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

@@ -1746,6 +1746,49 @@ void main() {
     await player.dispose();
   });
 
+  test('Wave mode controls the share available for exploration', () async {
+    final now = DateTime(2026);
+    final tracks = [
+      for (var id = 1; id <= 28; id++)
+        _track(id: id, title: 'Song $id', artist: 'Artist $id', now: now),
+    ];
+    for (final mode in [
+      WaveMode.discovery,
+      WaveMode.focus,
+      WaveMode.favorites
+    ]) {
+      final player = _FakePlayerService();
+      final queue = _queue(
+        player: player,
+        tracks: _FakeTrackRepository(tracks),
+        userState: _FakeTrackUserStateRepository({
+          for (var id = 1; id <= 20; id++)
+            id: TrackUserState(
+                trackId: id,
+                isFavorite: true,
+                userScoreBoost: 30,
+                updatedAt: now),
+        }),
+        now: now,
+        randomDouble: () => .87,
+      );
+      addTearDown(player.dispose);
+      addTearDown(queue.dispose);
+      queue.setWaveMode(mode);
+      await queue.playSmartNext();
+
+      final selected = queue.state.lastRecommendationResult;
+      expect(selected, isNotNull);
+      if (mode == WaveMode.discovery) {
+        expect(selected!.track.id, greaterThan(20));
+        expect(selected.reasons.map((reason) => reason.code),
+            contains('library_exploration'));
+      } else {
+        expect(selected!.track.id, lessThanOrEqualTo(20));
+      }
+    }
+  });
+
   test('weighted selection ignores negative scores when positives exist',
       () async {
     final now = DateTime(2026);
@@ -2097,6 +2140,7 @@ void main() {
           excludedSources: const {},
           mode: WaveMode.favorites,
           generatedAt: now,
+          explorationPosition: null,
         ),
       );
       expect(ranked.recommendations.map((result) => result.track), [expected]);

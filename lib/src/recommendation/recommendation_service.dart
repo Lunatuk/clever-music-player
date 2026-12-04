@@ -4,6 +4,8 @@ import '../library/exact_track_copies.dart';
 import 'artist_credits.dart';
 import 'listening_preferences.dart';
 
+const waveRankedPoolLimit = 10;
+
 final class RecommendationService {
   const RecommendationService({
     required this.tracks,
@@ -49,14 +51,56 @@ final class RecommendationService {
     RecommendationInput input, {
     RecommendationArtistCredits? artistCredits,
   }) {
-    if (input.limit <= 0) {
-      return const [];
-    }
+    if (input.limit <= 0) return const [];
+    return _top(_rank(input, artistCredits ?? RecommendationArtistCredits()),
+        input.limit);
+  }
 
+  ({List<RecommendationResult> recommendations, RecommendationResult? explored})
+      recommendForWave(
+    RecommendationInput input, {
+    required RecommendationArtistCredits artistCredits,
+    required double? explorationPosition,
+  }) {
+    final ranked = _rank(input, artistCredits);
+    RecommendationResult? explored;
+    if (explorationPosition != null && ranked.length > waveRankedPoolLimit) {
+      final eligible = ranked.skip(waveRankedPoolLimit).where((result) {
+        return result.score >= 1 &&
+            !result.reasons.any((reason) => switch (reason.code) {
+                  'recent_play_penalty' ||
+                  'early_skip' ||
+                  'partial_skip' ||
+                  'skip_penalty' =>
+                    true,
+                  _ => false,
+                });
+      }).toList(growable: false);
+      if (eligible.isNotEmpty) {
+        final selection = eligible[(explorationPosition * eligible.length)
+            .floor()
+            .clamp(0, eligible.length - 1)];
+        explored = selection.copyWith(
+          candidatesConsidered: ranked.length,
+          reasons: [
+            const RecommendationScoreReason(
+              code: 'library_exploration',
+              message: 'Эта запись выбрана для разнообразия подборки.',
+              weight: 0,
+            ),
+            ...selection.reasons,
+          ],
+        );
+      }
+    }
+    return (recommendations: _top(ranked, input.limit), explored: explored);
+  }
+
+  List<RecommendationResult> _rank(
+      RecommendationInput input, RecommendationArtistCredits credits) {
     final candidates = withoutExactTrackCopies(
       input.tracks.where((track) => !track.isMissing),
     );
-    final credits = artistCredits ?? RecommendationArtistCredits();
     final history = _RecommendationHistory.from(
       recentEvents: input.recentEvents,
       artistCredits: credits,
@@ -127,16 +171,15 @@ final class RecommendationService {
     }
 
     results.sort((left, right) => right.score.compareTo(left.score));
-    final candidatesConsidered = results.length;
-    return results
-        .take(input.limit)
-        .map(
-          (result) => result.copyWith(
-            candidatesConsidered: candidatesConsidered,
-          ),
-        )
-        .toList(growable: false);
+    return results;
   }
+
+  static List<RecommendationResult> _top(
+          List<RecommendationResult> ranked, int limit) =>
+      ranked
+          .take(limit)
+          .map((result) => result.copyWith(candidatesConsidered: ranked.length))
+          .toList(growable: false);
 
   RecommendationResult _scoreTrack({
     required Track track,

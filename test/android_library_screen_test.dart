@@ -148,6 +148,20 @@ void main() {
         of: find.byType(AndroidWaveScreen),
         matching: find.text(first.displayTitle));
     expect(waveTrack, findsOneWidget);
+    await tester.tap(find.byTooltip('Действия с текущим треком'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Почему этот трек?'));
+    await tester.pumpAndSettle();
+    final explanation = find.widgetWithText(AlertDialog, 'Почему этот трек?');
+    expect(explanation, findsOneWidget);
+    expect(
+        find.descendant(
+            of: explanation, matching: find.text(first.displayTitle)),
+        findsOneWidget);
+    expect(find.text('Этой записи пока нет в истории прослушивания.'),
+        findsOneWidget);
+    await tester.tap(find.text('Закрыть'));
+    await tester.pumpAndSettle();
     Finder transport(String label) => find.descendant(
         of: find.byKey(const ValueKey('android-wave-controls')),
         matching: find.byTooltip(label));
@@ -158,6 +172,11 @@ void main() {
     await tester.tap(transport('Предыдущий трек'));
     await tester.pumpAndSettle();
     expect(f.player.currentTrack?.id, first.id);
+    await tester.tap(find.byTooltip('Действия с текущим треком'));
+    await tester.pumpAndSettle();
+    expect(find.text('Почему этот трек?'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(transport('Пауза'));
     await tester.pumpAndSettle();
     expect(f.player.isPlaying, isFalse);

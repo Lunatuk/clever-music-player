@@ -18,14 +18,13 @@ import '../recommendation/recommendation_service.dart';
 import '../recommendation/wave_selection.dart';
 import 'queue_state.dart';
 
-const int recommendationSelectionPoolLimit = 10;
 const double negativeScoreSelectionTolerance = 10.0;
 const double _maxSelectionWeightBoost = 12;
 const Duration previousRestartThreshold = Duration(seconds: 5);
 
 List<RecommendationResult> buildWeightedSelectionPool(
   List<RecommendationResult> recommendations, {
-  int limit = recommendationSelectionPoolLimit,
+  int limit = waveRankedPoolLimit,
 }) {
   return buildWeightedSelectionPoolResult(
     recommendations,
@@ -35,7 +34,7 @@ List<RecommendationResult> buildWeightedSelectionPool(
 
 WeightedSelectionPoolResult buildWeightedSelectionPoolResult(
   List<RecommendationResult> recommendations, {
-  int limit = recommendationSelectionPoolLimit,
+  int limit = waveRankedPoolLimit,
   double negativeScoreTolerance = negativeScoreSelectionTolerance,
 }) {
   final preferred = recommendations
@@ -905,13 +904,20 @@ final class PlaybackQueueService {
     _watchWaveEvidence();
     await _initialWaveEvidence;
     while (!_isDisposed) {
+      final mode = _state.selectedWaveMode;
+      final draw = _randomDouble().clamp(0.0, 0.999999999).toDouble();
+      final rankedShare = 1 - mode.explorationShare;
+      final explorationPosition = draw < rankedShare
+          ? null
+          : (draw - rankedShare) / mode.explorationShare;
       final request = (
         filter: _waveGenres,
         evidence: _waveEvidence,
         current: _playerService.currentTrack ?? _state.currentTrack,
         excludedSources: {...?_automaticRecovery?.failed},
-        mode: _state.selectedWaveMode,
+        mode: mode,
         generatedAt: _clock(),
+        explorationPosition: explorationPosition,
       );
       final feedbackRevision = _waveFeedbackRevision;
       final ranked = await _readWaveCandidates(request, feedbackRevision);
@@ -925,8 +931,13 @@ final class PlaybackQueueService {
       if (ranked.noSelectionMessage case final message?) {
         throw _NoWaveSelection(message);
       }
-      final pool = buildWeightedSelectionPoolResult(ranked.recommendations);
-      final selected = _selectWeightedRecommendation(pool.candidates);
+      final explored = ranked.explored;
+      final pool = explored == null
+          ? buildWeightedSelectionPoolResult(ranked.recommendations)
+          : WeightedSelectionPoolResult(candidates: [explored]);
+      final selected = explored ??
+          _selectWeightedRecommendation(
+              pool.candidates, explorationPosition ?? draw / rankedShare);
       diagnostics.record(DiagnosticEvent.waveSelectionPrepared, fields: {
         DiagnosticField.elapsedMs: timer.elapsedMilliseconds,
         DiagnosticField.candidateCount: ranked.indexedCount,
@@ -946,6 +957,7 @@ final class PlaybackQueueService {
           identical(previous.filter, request.filter) &&
           previous.current == request.current &&
           previous.mode == request.mode &&
+          previous.explorationPosition == request.explorationPosition &&
           setEquals(previous.excludedSources, request.excludedSources)) {
         return result;
       }
@@ -1383,6 +1395,7 @@ final class PlaybackQueueService {
 
   RecommendationResult _selectWeightedRecommendation(
     List<RecommendationResult> recommendations,
+    double randomValue,
   ) {
     if (recommendations.length == 1) {
       return recommendations.single;
@@ -1394,7 +1407,6 @@ final class PlaybackQueueService {
       return recommendations.first;
     }
 
-    final randomValue = _randomDouble().clamp(0.0, 0.999999999).toDouble();
     var threshold = randomValue * totalWeight;
     for (var index = 0; index < recommendations.length; index++) {
       threshold -= weights[index];

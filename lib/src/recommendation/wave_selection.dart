@@ -14,11 +14,13 @@ typedef WaveSelectionRequest = ({
   Set<Object> excludedSources,
   WaveMode mode,
   DateTime generatedAt,
+  double? explorationPosition,
 });
 
 typedef WaveSelectionCandidates = ({
   int indexedCount,
   List<RecommendationResult> recommendations,
+  RecommendationResult? explored,
   String? repeatMessage,
   String? noSelectionMessage,
 });
@@ -61,6 +63,7 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
     return (
       indexedCount: tracks.length,
       recommendations: const <RecommendationResult>[],
+      explored: null,
       repeatMessage: null,
       noSelectionMessage: filter.active
           ? 'Нет треков, подходящих под жанровый фильтр «Волны».'
@@ -125,7 +128,7 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
       tracks: historyTracks,
       groupById: groupById,
       artistCredits: artistCredits);
-  final recommendations = service.recommendFromInput(
+  final ranked = service.recommendForWave(
       RecommendationInput(
           tracks: guarded.candidates,
           historyTracks: historyTracks,
@@ -137,12 +140,14 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
           genrePreference: filter,
           limit: 20,
           generatedAt: request.generatedAt),
-      artistCredits: artistCredits);
+      artistCredits: artistCredits,
+      explorationPosition: request.explorationPosition);
   return (
     indexedCount: tracks.length,
-    recommendations: recommendations,
+    recommendations: ranked.recommendations,
+    explored: ranked.explored,
     repeatMessage: guarded.message,
-    noSelectionMessage: recommendations.isEmpty
+    noSelectionMessage: ranked.recommendations.isEmpty
         ? 'Нет треков, подходящих под текущие настройки волны.'
         : null,
   );

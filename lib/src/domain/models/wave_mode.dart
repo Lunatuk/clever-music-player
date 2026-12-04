@@ -21,6 +21,14 @@ enum WaveMode {
         WaveMode.deepCuts => 'Редкое',
       };
 
+  double get explorationShare => switch (this) {
+        WaveMode.balanced => .25,
+        WaveMode.discovery => .40,
+        WaveMode.focus => .10,
+        WaveMode.favorites => 0,
+        WaveMode.deepCuts => .25,
+      };
+
   static WaveMode fromStorageKey(String? value) {
     return WaveMode.values.firstWhere(
       (mode) => mode.storageKey == value,

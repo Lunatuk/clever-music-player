@@ -364,6 +364,7 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
             track: track,
             editor: widget.editor,
             builder: (context, track) {
+              final result = state.lastRecommendationResult;
               final card = Material(
                 key: const ValueKey('android-wave-current-track'),
                 color: glass,
@@ -390,6 +391,11 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
                     playlists: widget.playlists,
                     editor: widget.editor,
                     nowPlaying: true,
+                    onExplainRecommendation: state.isWaveCurrentSource &&
+                            result != null &&
+                            isSameTrack(track, result.track)
+                        ? () => _explain(result)
+                        : null,
                   ),
                 ),
               );
@@ -398,6 +404,62 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
           ),
         ),
       );
+
+  void _explain(RecommendationResult result) {
+    final codes = {
+      for (final reason in result.reasons)
+        if (reason.code == 'library_exploration' ||
+            reason.weight > 0 &&
+                (reason.code != 'rating' || reason.weight >= 6.4))
+          reason.code,
+    };
+    final explanations = [
+      if (codes.contains('library_exploration'))
+        'Запись добавлена для разнообразия подборки.',
+      if (codes.contains('favorite') || codes.contains('rating'))
+        'Ты отметил эту запись или поставил ей высокую оценку.',
+      if (codes.contains('familiar_artist'))
+        'Ты слушал или оценивал другие записи исполнителя.',
+      if (codes.contains('preferred_genre'))
+        'Ты попросил чаще включать этот жанр.',
+      if (codes.contains('familiar_genre') &&
+          !codes.contains('preferred_genre'))
+        'Этот жанр встречается среди записей, которые ты слушал или оценивал.',
+      if (codes.contains('not_recently_played') || codes.contains('deep_cut'))
+        'Эта запись давно или редко звучала.',
+      if (codes.contains('unplayed') || codes.contains('no_user_state'))
+        'Этой записи пока нет в истории прослушивания.',
+    ];
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Почему этот трек?'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(result.track.displayTitle,
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            for (final explanation in explanations.isEmpty
+                ? ['Подходит для режима «${result.waveMode.label}».']
+                : explanations.take(3))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(explanation),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
 
   String? _waveError(QueueState state) {
     final error = state.lastError;

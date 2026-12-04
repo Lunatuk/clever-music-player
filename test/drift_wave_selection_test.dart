@@ -19,7 +19,7 @@ void main() {
     final repositories =
         DriftRepositories(database, shareDocumentFeedback: true);
     final now = DateTime.utc(2026);
-    const size = 3133;
+    const size = 10333;
     final match = '2:${'a' * 64}';
     final evidence = LibraryVariantEvidence(audioMatches: {1: match, 2: match});
     await database.batch((batch) => batch.insertAll(database.tracks, [
@@ -47,6 +47,7 @@ void main() {
       excludedSources: const {},
       mode: WaveMode.balanced,
       generatedAt: now,
+      explorationPosition: null,
     );
     final inline = await loadWaveCandidates(service, request);
     final ranked = await loadDriftWaveCandidates(database, request,
@@ -94,6 +95,7 @@ void main() {
       excludedSources: const {},
       mode: WaveMode.balanced,
       generatedAt: now,
+      explorationPosition: null,
     );
     for (final shareDocumentFeedback in [true, false]) {
       final ranked = await loadDriftWaveCandidates(database, request,
@@ -153,10 +155,66 @@ void main() {
         excludedSources: const {},
         mode: WaveMode.favorites,
         generatedAt: now,
+        explorationPosition: null,
       ),
       shareDocumentFeedback: true,
     );
 
     expect(ranked.recommendations.map((item) => item.track.id), [5]);
+  });
+
+  test(
+      'Wave worker explores past the ranked pool without bypassing restrictions',
+      () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repositories =
+        DriftRepositories(database, shareDocumentFeedback: true);
+    final now = DateTime.utc(2026);
+    final audioMatch = '2:${'c' * 64}';
+    await database.batch((batch) => batch.insertAll(database.tracks, [
+          for (var id = 1; id <= 27; id++)
+            TracksCompanion.insert(
+              id: Value(id),
+              filePath: 'content://test/document/$id',
+              title: Value('Track $id'),
+              artist: Value(id == 26 ? 'Other; Guest' : 'Artist $id'),
+              genre: Value(id == 23 ? 'jazz' : 'rock'),
+              addedAt: now,
+              updatedAt: now,
+            )
+        ]));
+    await repositories.trackUserState
+        .upsertState(TrackUserState(trackId: 24, rating: 1, updatedAt: now));
+    for (var id = 1; id <= 10; id++) {
+      await repositories.trackUserState.upsertState(
+          TrackUserState(trackId: id, userScoreBoost: 30, updatedAt: now));
+    }
+    await repositories.playbackEvents.addEvent(PlaybackEvent(
+        trackId: 25,
+        type: PlaybackEventType.skipped,
+        occurredAt: now,
+        trackDuration: const Duration(minutes: 3),
+        metadataJson: '{"listenedMs":1500}'));
+    final current =
+        (await repositories.tracks.findById(27))!.copyWith(artist: 'Guest');
+    final WaveSelectionRequest request = (
+      filter: const GenreFilter(included: {'rock'}),
+      evidence: LibraryVariantEvidence(
+          audioMatches: {21: audioMatch, 27: audioMatch}),
+      current: current,
+      excludedSources: {for (var id = 11; id <= 20; id++) id},
+      mode: WaveMode.discovery,
+      generatedAt: now,
+      explorationPosition: .99,
+    );
+    for (final sharing in [true, false]) {
+      final ranked = await loadDriftWaveCandidates(database, request,
+          shareDocumentFeedback: sharing);
+      expect(ranked.recommendations, hasLength(12));
+      expect(ranked.explored?.track.id, 22);
+      expect(ranked.explored?.reasons.map((reason) => reason.code),
+          contains('library_exploration'));
+    }
   });
 }
