@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.29.0 (2102)**. Wave learns
-local artist and genre preferences from ratings and completed listens.
+The current Android and Windows release is **0.29.1 (2103)**. The genre
+picker shows selection, exclusion and Wave preference actions above the list.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 
