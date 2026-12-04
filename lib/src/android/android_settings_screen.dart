@@ -20,6 +20,7 @@ final class AndroidSettingsScreen extends StatelessWidget {
     this.queueScreen,
     this.copiesScreen,
     this.sourceSettings,
+    this.diagnosticsScreen,
   });
 
   final AndroidImportController importer;
@@ -29,6 +30,7 @@ final class AndroidSettingsScreen extends StatelessWidget {
   final WidgetBuilder? queueScreen;
   final WidgetBuilder? copiesScreen;
   final WidgetBuilder? sourceSettings;
+  final WidgetBuilder? diagnosticsScreen;
 
   void _open(BuildContext context, WidgetBuilder page) =>
       Navigator.of(context).push(appearanceRoute<void>(context, page));
@@ -102,6 +104,12 @@ final class AndroidSettingsScreen extends StatelessWidget {
                 leading: const Icon(Icons.cloud_sync_outlined),
                 title: const Text('Яндекс Музыка'),
                 subtitle: const Text('Коллекции, скачивание и расписание'),
+                onTap: () => _open(context, builder),
+              ),
+            if (diagnosticsScreen case final builder?)
+              ListTile(
+                leading: const Icon(Icons.monitor_heart_outlined),
+                title: const Text('Диагностика'),
                 onTap: () => _open(context, builder),
               ),
             if (appearance case final controller?)

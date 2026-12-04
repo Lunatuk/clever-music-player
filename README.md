@@ -1,8 +1,8 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.30.0 (2105)**. Wave can draw
-from eligible tracks outside its highest-ranked pool. On Android, the track
-menu explains why Wave chose the current track.
+The current release is **0.31.0 (2106)**. Android runs manual library updates
+as system-managed download jobs and offers an opt-in performance capture for
+diagnosing UI stalls.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

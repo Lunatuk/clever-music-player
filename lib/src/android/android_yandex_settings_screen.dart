@@ -12,6 +12,7 @@ import 'android_download_storage_settings.dart';
 import 'android_diagnostics_settings.dart';
 import 'android_media_check_controller.dart';
 import 'android_media_check_settings.dart';
+import 'android_yandex_schedule.dart';
 
 /// Starts only local restoration when explicitly opened. Updates outlive this
 /// route; folder and diagnostic mutations cannot overlap an accepted update.
@@ -74,6 +75,16 @@ final class _AndroidYandexSettingsScreenState
                               controller: widget.connection,
                               updates: widget.updates,
                               schedule: widget.schedule,
+                              startUpdate: widget.updates.backgroundJobs == null
+                                  ? null
+                                  : (retry) => widget.updates.requestBackground(
+                                      retry, offerAndroidManualYandexJob),
+                              stopUpdate: widget.updates.manualPending
+                                  ? () {
+                                      widget.updates.cancelBackground();
+                                      unawaited(stopAndroidManualYandexJob());
+                                    }
+                                  : null,
                               updateActionsBlocked: checking,
                               updateDestination: Text(selected.isEmpty
                                   ? 'Выбери или подключи папку в разделе «Хранилище загрузок» ниже.'

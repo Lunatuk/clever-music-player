@@ -5,9 +5,12 @@ import 'package:flutter/services.dart';
 
 import '../domain/models/track.dart';
 import '../player/player_service.dart';
+import 'android_performance_diagnostics.dart';
 
 /// Keeps at most two short envelopes for the active local track.
 final class AndroidWaveAudio {
+  AndroidWaveAudio({this.performance});
+  final AndroidPerformanceDiagnostics? performance;
   static const _channel =
       MethodChannel('dev.lunatuk.clever_music_player/wave_levels');
   static const _windowMs = 6000, _binMs = 50, _maxBins = 128;
@@ -139,6 +142,9 @@ final class AndroidWaveAudio {
   }
 
   Future<void> _read(int id, String source, int window) async {
+    final elapsed =
+        performance?.enabled == true ? (Stopwatch()..start()) : null;
+    var usable = false;
     try {
       final result = await _channel.invokeMethod<Uint8List>(
           'read', {'id': id, 'source': source, 'startMs': window});
@@ -146,6 +152,7 @@ final class AndroidWaveAudio {
           result != null &&
           result.isNotEmpty &&
           result.length <= _maxBins) {
+        usable = true;
         _windows[window] = result;
         if (_windows.length > 2) _windows.remove(_windows.keys.first);
       }
@@ -154,6 +161,9 @@ final class AndroidWaveAudio {
     } on MissingPluginException {
       // The visual surface can also be rendered without the Android backend.
     } finally {
+      if (elapsed != null) {
+        performance?.waveRead(elapsed.elapsed, usable: usable);
+      }
       if (_pending == id) _pending = null;
     }
   }

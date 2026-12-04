@@ -79,12 +79,13 @@ final class LibraryUpdateFixture {
         YandexReadEndpoint.likedPlaylists => [],
         _ => throw StateError('Use native download server'),
       };
-  YandexLibraryUpdateController newController() =>
+  YandexLibraryUpdateController newController({bool background = false}) =>
       YandexLibraryUpdateController(
           connection: connection,
           library: f.repositories.libraryFolders,
           plans: plans,
           settings: f.repositories.settings,
+          backgroundJobs: background ? f.repositories.downloadJobs : null,
           supported: supported,
           validateDestination: (folder, control) async =>
               await validateDestination?.call(folder, control) ?? true,

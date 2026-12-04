@@ -13,10 +13,14 @@ class YandexLibraryUpdateSettings extends StatefulWidget {
       required this.controller,
       this.schedule,
       this.destination,
+      this.startUpdate,
+      this.stopUpdate,
       this.actionsBlocked = false});
   final YandexLibraryUpdateController controller;
   final YandexUpdateSchedule? schedule;
   final Widget? destination;
+  final Future<void> Function(bool)? startUpdate;
+  final VoidCallback? stopUpdate;
   final bool actionsBlocked;
   @override
   State<YandexLibraryUpdateSettings> createState() =>
@@ -158,13 +162,15 @@ class _YandexLibraryUpdateSettingsState
                             !c.connection.choices
                                 .any((choice) => choice.isSelected)
                         ? null
-                        : () => c.start(retryFailed: _retryFailed),
+                        : () =>
+                            widget.startUpdate?.call(_retryFailed) ??
+                            c.start(retryFailed: _retryFailed),
                     icon: const Icon(Icons.sync),
                     label: const Text('Обновить библиотеку')),
-                if (c.isBusy)
+                if (c.isWorking || c.manualPending)
                   OutlinedButton.icon(
                       key: const ValueKey('yandex-update-cancel'),
-                      onPressed: c.cancel,
+                      onPressed: widget.stopUpdate ?? c.cancel,
                       icon: const Icon(Icons.stop_circle_outlined),
                       label: const Text('Остановить обновление')),
               ]),
@@ -174,7 +180,9 @@ class _YandexLibraryUpdateSettingsState
                     value:
                         c.stage == YandexUpdateStage.running ? fraction : null),
                 const SizedBox(height: 8),
-                Text(_stage(c)),
+                Text(c.manualPending && !c.isWorking
+                    ? 'Загрузка запланирована. Android продолжит её, когда будет доступна сеть.'
+                    : _stage(c)),
                 if (c.stage == YandexUpdateStage.running && progress != null)
                   Text(
                       'Добавлено: ${progress.completed}. Обрабатываю: ${progress.started}. Запланировано треков: ${c.planned}.'),

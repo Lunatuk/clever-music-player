@@ -36,6 +36,118 @@ void main() {
 
   Future<List<DownloadJob>> jobs() => x.f.repositories.downloadJobs.listJobs();
 
+  test('manual Android request resumes its saved batch after interruption',
+      () async {
+    await x.updates.close();
+    x.updates = x.newController(background: true);
+    await x.ready();
+    x.tracks = [for (var id = 1; id <= 5; id++) yandexTrack('$id')];
+    final repo = x.f.repositories.downloadJobs;
+    var request = 0;
+    await x.updates.requestBackground(false, (id) async {
+      request = id;
+      x.updates.setManualPending(true);
+      return true;
+    });
+    expect(request, greaterThan(0));
+    expect(x.updates.isBusy, isTrue);
+    expect(await x.updates.start(scheduled: true), isFalse);
+    late int firstId, interruptedId;
+    final interrupted = Completer<void>();
+    Object? backgroundError;
+    Future<YandexDownloadRunResult> stopMidway(
+        void Function() cancel, bool Function() cancelled) async {
+      expect(x.fakeRunner.limit, 3);
+      expect(x.fakeRunner.excluded.length, 2);
+      var first = (await repo.claimNext(x.f.account,
+          now: x.f.now, excludedJobIds: x.fakeRunner.excluded))!;
+      firstId = first.id;
+      while (first.stage != DownloadJobStage.importing) {
+        first = (await repo.advance(
+            first, DownloadJobStage.values[first.stage.index + 1],
+            now: x.f.now))!;
+      }
+      final proof = x.f.proof();
+      expect(
+          await x.f.repositories.downloadImports.commit(
+              first,
+              x.f.publication(first,
+                  verification: DownloadedAssetVerification(
+                      actualQuality: first.key.quality,
+                      container: proof.container,
+                      codec: proof.codec,
+                      fileSizeBytes: proof.fileSizeBytes,
+                      duration: proof.duration,
+                      contentHash: proof.contentHash,
+                      checkedAt: proof.checkedAt)),
+              clock: x.f.clock),
+          isNotNull);
+      final second = (await repo.claimNext(x.f.account,
+          now: x.f.now, excludedJobIds: x.fakeRunner.excluded))!;
+      interruptedId = second.id;
+      await repo.cancel(second, now: x.f.now);
+      cancel();
+      expect(cancelled(), isTrue);
+      interrupted.complete();
+      return const YandexDownloadRunResult(
+          YandexDownloadRunOutcome.cancelled, 2, 1);
+    }
+
+    x.fakeRunner.onRun = (control, _) async {
+      try {
+        return await stopMidway(
+            x.updates.cancelBackground, () => control.isCancellationRequested);
+      } on Object catch (error) {
+        backgroundError = error;
+        rethrow;
+      }
+    };
+    await x.updates.runBackground(request, cancelled: () => false);
+    expect(backgroundError, isNull);
+    expect(x.updates.failure, YandexUpdateFailure.cancelled);
+    expect(interrupted.isCompleted, isTrue);
+
+    final networkCalls = x.transport.requests.length;
+    await x.updates.close();
+    x.updates = x.newController(background: true);
+    x.updates.setManualPending(true);
+    x.fakeRunner.onRun = (_, __) async {
+      final remaining = (await jobs())
+          .where((job) => !x.fakeRunner.excluded.contains(job.id))
+          .toList();
+      expect(remaining.map((job) => job.id),
+          [firstId, interruptedId, interruptedId + 1]);
+      expect(remaining[0].state, DownloadJobState.completed);
+      expect(remaining[1].state, DownloadJobState.needsReconciliation);
+      expect(x.fakeRunner.limit, 2);
+      return const YandexDownloadRunResult(
+          YandexDownloadRunOutcome.completed, 2, 2);
+    };
+    expect(await x.updates.runBackground(request, cancelled: () => false),
+        isFalse);
+    expect(x.fakeRunner.calls, 2);
+    expect(x.transport.requests.length, networkCalls);
+    expect(x.updates.message, 'Добавлено треков: 3.');
+  });
+
+  test('manual Android request is invalidated by a changed selection',
+      () async {
+    await x.updates.close();
+    x.updates = x.newController(background: true);
+    await x.ready();
+    var request = 0;
+    await x.updates.requestBackground(false, (id) async {
+      request = id;
+      return true;
+    });
+    await x.connection.select(yandexLiked, false);
+    expect(await x.updates.runBackground(request, cancelled: () => false),
+        isFalse);
+    expect(x.updates.failure, YandexUpdateFailure.stale);
+    expect(x.fakeRunner.calls, 0);
+    expect(x.plans.captures, 0);
+  });
+
   test('desktop catches up once using the saved destination and download cap',
       () async {
     await x.ready();

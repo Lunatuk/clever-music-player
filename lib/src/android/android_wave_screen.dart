@@ -12,6 +12,7 @@ import '../ui/genre_filter_button.dart';
 import '../ui/track_artwork.dart';
 import '../ui/track_display_helpers.dart';
 import 'android_artist_link.dart';
+import 'android_performance_diagnostics.dart';
 import 'android_now_playing_screen.dart';
 import 'android_track_actions.dart';
 import 'android_track_editor.dart';
@@ -41,6 +42,7 @@ final class AndroidWaveScreen extends StatefulWidget {
     this.onOpenPlayer,
     this.onArtist,
     this.playerGesture,
+    this.performance,
   });
 
   final PlayerService player;
@@ -51,6 +53,7 @@ final class AndroidWaveScreen extends StatefulWidget {
   final VoidCallback? onSettings, onOpenPlayer;
   final ValueChanged<String>? onArtist;
   final Widget Function(Widget child)? playerGesture;
+  final AndroidPerformanceDiagnostics? performance;
 
   @override
   State<AndroidWaveScreen> createState() => _AndroidWaveScreenState();
@@ -184,7 +187,10 @@ final class _AndroidWaveScreenState extends State<AndroidWaveScreen> {
       fit: StackFit.expand,
       children: [
         AndroidWaveSurface(
-            playing: playing, track: track, player: widget.player),
+            playing: playing,
+            track: track,
+            player: widget.player,
+            performance: widget.performance),
         SafeArea(
           child: LayoutBuilder(
             builder: (context, limits) => SingleChildScrollView(

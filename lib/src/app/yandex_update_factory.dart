@@ -30,6 +30,7 @@ YandexLibraryUpdateController createYandexUpdate({
         library: repositories.libraryFolders,
         plans: repositories.librarySync,
         settings: repositories.settings,
+        backgroundJobs: Platform.isAndroid ? repositories.downloadJobs : null,
         supported: {Abi.windowsX64, Abi.androidArm64}.contains(Abi.current()),
         validateDestination: Abi.current() == Abi.androidArm64
             ? AndroidYandexDestinationGuard(settings: repositories.settings)

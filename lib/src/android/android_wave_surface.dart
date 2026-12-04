@@ -7,15 +7,21 @@ import 'package:flutter/material.dart';
 import '../appearance/appearance_theme.dart';
 import '../domain/models/track.dart';
 import '../player/player_service.dart';
+import 'android_performance_diagnostics.dart';
 import 'android_wave_audio.dart';
 
 final class AndroidWaveSurface extends StatefulWidget {
   const AndroidWaveSurface(
-      {super.key, required this.playing, this.track, this.player});
+      {super.key,
+      required this.playing,
+      this.track,
+      this.player,
+      this.performance});
 
   final bool playing;
   final Track? track;
   final PlayerService? player;
+  final AndroidPerformanceDiagnostics? performance;
 
   @override
   State<AndroidWaveSurface> createState() => _AndroidWaveSurfaceState();
@@ -28,7 +34,7 @@ final class _AndroidWaveSurfaceState extends State<AndroidWaveSurface>
     ..addStatusListener(_stopWhenCalm);
   late final _painting = Listenable.merge([_phase, _swell]);
   Duration? _period;
-  final _audio = AndroidWaveAudio();
+  late final _audio = AndroidWaveAudio(performance: widget.performance);
   late bool _foreground;
   _WaterPainter? _painter;
 

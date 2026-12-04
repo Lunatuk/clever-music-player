@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 
 internal const val YANDEX_JOB_CHANNEL = "dev.lunatuk.clever_music_player/yandex_schedule"
 private const val JOB_ID = 0x434d50
+internal const val MANUAL_JOB_ID = 0x434d52
 
 class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
     private lateinit var context: Context
@@ -32,6 +33,20 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
                 "attachApp" -> YandexJobRuntime.attachApp(channel, result)
                 "ready" -> {
                     YandexJobRuntime.setAppReady(channel)
+                    result.success(manualPending(context))
+                }
+                "startManual" -> try {
+                    val request = requireNotNull(call.argument<Number>("request")).toLong()
+                    result.success(startManual(request))
+                } catch (_: Exception) {
+                    result.error("manualSchedule", null, null)
+                }
+                "stopManual" -> {
+                    YandexJobRuntime.stopManual(context)
+                    result.success(null)
+                }
+                "manualProgress" -> {
+                    YandexJobRuntime.progress(channel, call.argument<Int>("completed") ?: 0)
                     result.success(null)
                 }
                 "configure" -> {
@@ -48,6 +63,36 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
                     }
                 }
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun startManual(request: Long): Boolean {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (request <= 0L || manualPending(context)) return false
+        val info = JobInfo.Builder(MANUAL_JOB_ID, ComponentName(context, YandexUpdateJobService::class.java))
+            .setPersisted(true)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setExtras(PersistableBundle().apply { putLong("request", request) })
+        if (Build.VERSION.SDK_INT >= 34) info.setUserInitiated(true)
+        val scheduled = scheduler.schedule(info.build()) == JobScheduler.RESULT_SUCCESS
+        if (scheduled) {
+            YandexJobRuntime.cancelAuto()
+            channel.invokeMethod("manualPending", true)
+            requestNotifications()
+        }
+        return scheduled
+    }
+
+    private fun requestNotifications() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) return
+        activity?.let { host ->
+            val prefs = context.getSharedPreferences("yandex_schedule", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("notification_prompted", false)) {
+                prefs.edit().putBoolean("notification_prompted", true).apply()
+                host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), JOB_ID and 0xffff)
             }
         }
     }
@@ -81,17 +126,7 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
             )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) builder.setRequiresBatteryNotLow(true)
         check(scheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS)
-        if (pending == null && Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            activity?.let { host ->
-                val prefs = context.getSharedPreferences("yandex_schedule", Context.MODE_PRIVATE)
-                if (!prefs.getBoolean("notification_prompted", false)) {
-                    prefs.edit().putBoolean("notification_prompted", true).apply()
-                    host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), JOB_ID and 0xffff)
-                }
-            }
-        }
+        if (pending == null) requestNotifications()
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -103,7 +138,10 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
         activity = binding.activity
         channel.invokeMethod("probe", null, object : MethodChannel.Result {
             override fun success(result: Any?) {
-                if (result == true) YandexJobRuntime.setAppReady(channel)
+                if (result == true) {
+                    YandexJobRuntime.setAppReady(channel)
+                    channel.invokeMethod("manualPending", manualPending(context))
+                }
             }
             override fun error(code: String, message: String?, details: Any?) = Unit
             override fun notImplemented() = Unit
@@ -114,3 +152,6 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
     override fun onDetachedFromActivity() { activity = null }
 }
+
+internal fun manualPending(context: Context): Boolean =
+    context.getSystemService(JobScheduler::class.java).getPendingJob(MANUAL_JOB_ID) != null

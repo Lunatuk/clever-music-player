@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../diagnostics/diagnostics_service.dart';
 
 import '../domain/models/models.dart';
+import '../domain/repositories/download_job_repository.dart';
 import '../domain/repositories/library_repository.dart';
 import '../domain/repositories/library_sync_repository.dart';
 import '../domain/repositories/settings_repository.dart';
@@ -74,6 +75,7 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
       required SettingsRepository settings,
       required DownloadedAssetChecker Function() checkerFactory,
       required YandexDownloadRunService Function() runnerFactory,
+      this.backgroundJobs,
       YandexLocalCopyMatcher Function()? localMatcherFactory,
       Future<bool> Function(LibraryFolder, LibraryScanControl)?
           validateDestination,
@@ -91,8 +93,10 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
     connection.addListener(_connectionChanged);
   }
   static const optionsKey = 'library_sync.yandex.options.v1';
+  static const _backgroundKey = 'library_sync.yandex.background.v1';
   static const limits = [3, 10, 50, LibrarySyncSnapshot.maxEntries];
   final bool supported;
+  final DownloadJobRepository? backgroundJobs;
   final Future<bool> Function(LibraryFolder, LibraryScanControl)?
       _validateDestination;
   final DiagnosticsService diagnostics;
@@ -113,6 +117,10 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
   Completer<void>? _active;
   Future<void>? _initializing, _closing;
   bool _scheduled = false;
+  bool _manualPending = false;
+  bool get manualPending => _manualPending;
+  bool _manualStarting = false;
+  bool _manualRunning = false;
   LibraryScanControl? _control;
   RemoteLibraryAccount? _accountInUse;
   Set<RemoteCollectionKey>? _selectionInUse;
@@ -124,7 +132,8 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
   YandexDownloadRunResult? _result;
   int _checked = 0, _toCheck = 0, _planned = 0, _needsAction = 0;
   int _localCopies = 0;
-  bool get isBusy => _active != null;
+  bool get isBusy => _active != null || _manualPending || _manualStarting;
+  bool get isWorking => _active != null;
   bool get initialized => _initialized;
   List<LibraryFolder> get folders => _folders;
   int? get folderId =>
@@ -146,7 +155,7 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
 
   Future<void> _run(YandexUpdateStage stage,
       Future<void> Function(LibraryScanControl) action) {
-    if (_closed || isBusy) return Future.value();
+    if (_closed || _active != null) return Future.value();
     final done = Completer<void>(), control = LibraryScanControl();
     _active = done;
     _control = control;
@@ -330,9 +339,107 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
       folderId != null &&
       _selected.isNotEmpty;
 
-  Future<bool> start({bool retryFailed = false, bool scheduled = false}) async {
+  void setManualPending(bool pending) {
+    if (_manualPending == pending || _closed) return;
+    _manualPending = pending;
+    notifyListeners();
+  }
+
+  Future<void> requestBackground(
+      bool retryFailed, Future<bool> Function(int) offer) async {
+    if (backgroundJobs == null || !canStartScheduled) return;
+    final account = connection.account!, folder = folderId!;
+    final request = _clock().microsecondsSinceEpoch;
+    _manualStarting = true;
+    _failure = null;
+    _message = null;
+    notifyListeners();
+    try {
+      await _settings.writeString(
+          _backgroundKey,
+          jsonEncode({
+            'id': request,
+            'account': account.id,
+            'revision': account.revision,
+            'folder': folder,
+            'quality': _quality.name,
+            'limit': _limit,
+            'selection': _backgroundSelection,
+            'retry': retryFailed,
+          }));
+      final submitted = !_closed && await offer(request);
+      if (!submitted) {
+        _message = 'Android не принял задачу загрузки. Повтори запуск.';
+      }
+    } on Object catch (error) {
+      _message = 'Не удалось запланировать фоновую загрузку.';
+      diagnostics.record(DiagnosticEvent.androidDownloadJob,
+          error: error, fields: {DiagnosticField.backgroundAction: 1});
+    } finally {
+      _manualStarting = false;
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  List<String> get _backgroundSelection => [
+        for (final key in _selected)
+          jsonEncode([key.kind.name, key.externalId, key.ownerId])
+      ]..sort();
+
+  /// Returns whether JobScheduler should wait for a still-owned checkpoint.
+  Future<bool> runBackground(int request,
+      {required bool Function() cancelled}) async {
+    await connection.initialize();
     await initialize();
-    if (_closed || isBusy || (scheduled && !canStartScheduled)) return false;
+    if (cancelled()) return false;
+    if (_closed) return true;
+    if (_active != null || connection.isBusy) return true;
+    final raw = await _settings.readString(_backgroundKey);
+    if (raw == null || raw.length > 3 * 1024 * 1024 || backgroundJobs == null) {
+      return false;
+    }
+    final data = jsonDecode(raw);
+    if (data is! Map<String, dynamic> ||
+        data['id'] != request ||
+        cancelled() ||
+        _closed) {
+      return false;
+    }
+    var retryLease = false;
+    _manualRunning = true;
+    try {
+      await _start(
+          retryFailed: data['retry'] == true,
+          background: data,
+          blocked: () => retryLease = true,
+          cancelled: cancelled);
+    } finally {
+      _manualRunning = false;
+    }
+    return retryLease || _closed && !cancelled();
+  }
+
+  void cancelBackground() {
+    if (_manualRunning) cancel();
+  }
+
+  Future<bool> start({bool retryFailed = false, bool scheduled = false}) =>
+      _start(retryFailed: retryFailed, scheduled: scheduled);
+
+  Future<bool> _start(
+      {required bool retryFailed,
+      bool scheduled = false,
+      Map<String, dynamic>? background,
+      VoidCallback? blocked,
+      bool Function()? cancelled}) async {
+    await initialize();
+    if (_closed ||
+        _active != null ||
+        cancelled?.call() == true ||
+        (background == null && isBusy) ||
+        (scheduled && !canStartScheduled)) {
+      return false;
+    }
     await _run(YandexUpdateStage.refreshing, (control) async {
       _scheduled = scheduled;
       if (!supported) {
@@ -347,6 +454,17 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
       }
       if (folder == null) {
         throw const _UpdateFailure(YandexUpdateFailure.destination);
+      }
+      if (background != null &&
+          (background['account'] != account.id ||
+              background['revision'] != account.revision ||
+              background['folder'] != folder ||
+              background['quality'] != _quality.name ||
+              background['limit'] != _limit ||
+              background['selection'] is! List ||
+              !listEquals(
+                  background['selection'] as List, _backgroundSelection))) {
+        throw const _UpdateFailure(YandexUpdateFailure.stale);
       }
       final validate = _validateDestination;
       if (validate != null) {
@@ -368,6 +486,16 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
       _planned = 0;
       _needsAction = 0;
       _localCopies = 0;
+      if (background?['jobs'] case final List<dynamic> saved) {
+        final ids = saved.whereType<int>().where((id) => id > 0).toSet();
+        if (ids.length != saved.length || ids.length > _limit) {
+          throw const _UpdateFailure(YandexUpdateFailure.storage);
+        }
+        _planned = ids.length;
+        await _runBackgroundDownloads(account, folder, ids, control,
+            resuming: true, blocked: blocked);
+        return;
+      }
       final freshSince = _clock();
       _refreshing = true;
       try {
@@ -447,50 +575,144 @@ final class YandexLibraryUpdateController extends ChangeNotifier {
           .where((item) => item.action == LibrarySyncAction.needsAction)
           .length;
       if (_planned == 0) {
+        if (background != null) {
+          await _settings.writeString(
+              _backgroundKey, jsonEncode({...background, 'jobs': const []}));
+        }
         _message = (_needsAction == 0
                 ? 'Новых заданий для загрузки нет.'
                 : 'Доступных новых заданий нет.') +
             _localCopiesSummary;
         return;
       }
-      _stage = YandexUpdateStage.running;
-      notifyListeners();
-      control.throwIfCancelled();
-      final runner = _runner ??= _runnerFactory();
-      final result = await runner.run(
-          account: account,
-          libraryFolderId: folder,
-          selection: _quality.selection,
-          maxJobs: _limit,
-          excludedJobIds: applied.excludedJobIds,
-          control: control,
-          onProgress: (value) {
-            _progress = value;
-            if (!_closed) notifyListeners();
-          });
-      _result = result;
-      switch (result.outcome) {
-        case YandexDownloadRunOutcome.completed:
-          _message = result.completed == 0
-              ? 'Новых заданий для загрузки нет.'
-              : 'Добавлено треков: ${result.completed}.';
-        case YandexDownloadRunOutcome.limited:
-          _message =
-              'Добавлено треков: ${result.completed}. Достигнут выбранный лимит; можно продолжить обновление.';
-        case YandexDownloadRunOutcome.completedWithFailures:
-          _message =
-              'Добавлено треков: ${result.completed}. Не удалось скачать после повторов: ${result.failed}. Для нового запуска этих треков включи повтор неудачных загрузок.';
-        case YandexDownloadRunOutcome.cancelled:
-          _failure ??= YandexUpdateFailure.cancelled;
-        case YandexDownloadRunOutcome.staleSession:
-          _failure ??= YandexUpdateFailure.stale;
-        case YandexDownloadRunOutcome.failed ||
-              YandexDownloadRunOutcome.cleanupFailed:
-          _failure ??= YandexUpdateFailure.download;
+      if (background != null) {
+        final jobs = await _backgroundScope(account, folder);
+        final now = _clock();
+        final ids = jobs
+            .where((job) =>
+                !applied.excludedJobIds.contains(job.id) &&
+                (job.state == DownloadJobState.queued ||
+                    job.state == DownloadJobState.needsReconciliation) &&
+                job.remainingAttempts > 0 &&
+                !job.updatedAt.isAfter(now) &&
+                job.retryAt?.isAfter(now) != true)
+            .take(_limit)
+            .map((job) => job.id)
+            .toSet();
+        control.throwIfCancelled();
+        await _settings.writeString(
+            _backgroundKey, jsonEncode({...background, 'jobs': ids.toList()}));
+        _planned = ids.length;
+        await _runBackgroundDownloads(account, folder, ids, control,
+            resuming: false, blocked: blocked);
+      } else {
+        await _runDownloads(account, folder, applied.excludedJobIds, control);
       }
-      if (_message != null) _message = _message! + _localCopiesSummary;
     });
     return true;
+  }
+
+  Future<List<DownloadJob>> _backgroundScope(
+      RemoteLibraryAccount account, int folder) async {
+    final jobs = await backgroundJobs!
+        .listForDestination(folder, provider: account.identity.provider);
+    return jobs
+        .where((job) =>
+            job.accountId == account.id &&
+            job.accountRevision == account.revision &&
+            job.key.quality == _quality.selection.resourceQuality)
+        .toList();
+  }
+
+  Future<void> _runBackgroundDownloads(RemoteLibraryAccount account, int folder,
+      Set<int> ids, LibraryScanControl control,
+      {required bool resuming, VoidCallback? blocked}) async {
+    await backgroundJobs!.recoverExpired(now: _clock());
+    final jobs = await _backgroundScope(account, folder);
+    if (resuming) {
+      for (final job in jobs) {
+        control.throwIfCancelled();
+        if (ids.contains(job.id) &&
+            job.state == DownloadJobState.cancelled &&
+            job.failure == DownloadFailure.cancelled) {
+          await backgroundJobs!.retry(job, account, now: _clock());
+        }
+      }
+    }
+    if (jobs.any((job) => ids.contains(job.id) && job.isExecuting)) {
+      blocked?.call();
+      _message = 'Продолжим загрузку, когда освободится сохранённое задание.';
+      return;
+    }
+    final previous = jobs
+        .where((job) =>
+            ids.contains(job.id) && job.state == DownloadJobState.completed)
+        .length;
+    if (previous == ids.length) {
+      _message = previous == 0
+          ? 'Новых заданий для загрузки нет.'
+          : 'Добавлено треков: $previous.';
+      return;
+    }
+    await _runDownloads(
+        account,
+        folder,
+        {
+          for (final job in jobs)
+            if (!ids.contains(job.id)) job.id,
+        },
+        control,
+        previous: previous,
+        limit: ids.length - previous);
+  }
+
+  Future<void> _runDownloads(RemoteLibraryAccount account, int folder,
+      Set<int> excluded, LibraryScanControl control,
+      {int previous = 0, int? limit}) async {
+    _stage = YandexUpdateStage.running;
+    notifyListeners();
+    control.throwIfCancelled();
+    final runner = _runner ??= _runnerFactory();
+    final result = await runner.run(
+        account: account,
+        libraryFolderId: folder,
+        selection: _quality.selection,
+        maxJobs: limit ?? _limit,
+        excludedJobIds: excluded,
+        control: control,
+        onProgress: (value) {
+          _progress = previous == 0
+              ? value
+              : YandexDownloadRunProgress(value.stage, value.started + previous,
+                  value.completed + previous,
+                  bytes: value.bytes,
+                  attempt: value.attempt,
+                  isFinalAttempt: value.isFinalAttempt,
+                  deferred: value.deferred);
+          if (!_closed) notifyListeners();
+        });
+    _result = result;
+    final added = previous + result.completed;
+    switch (result.outcome) {
+      case YandexDownloadRunOutcome.completed:
+        _message = added == 0
+            ? 'Новых заданий для загрузки нет.'
+            : 'Добавлено треков: $added.';
+      case YandexDownloadRunOutcome.limited:
+        _message =
+            'Добавлено треков: $added. Достигнут выбранный лимит; можно продолжить обновление.';
+      case YandexDownloadRunOutcome.completedWithFailures:
+        _message =
+            'Добавлено треков: $added. Не удалось скачать после повторов: ${result.failed}. Для нового запуска этих треков включи повтор неудачных загрузок.';
+      case YandexDownloadRunOutcome.cancelled:
+        _failure ??= YandexUpdateFailure.cancelled;
+      case YandexDownloadRunOutcome.staleSession:
+        _failure ??= YandexUpdateFailure.stale;
+      case YandexDownloadRunOutcome.failed ||
+            YandexDownloadRunOutcome.cleanupFailed:
+        _failure ??= YandexUpdateFailure.download;
+    }
+    if (_message != null) _message = _message! + _localCopiesSummary;
   }
 
   void cancelScheduled() {

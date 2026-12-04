@@ -32,6 +32,8 @@ import '../queue/queue_state.dart';
 import 'android_import_controller.dart';
 import 'android_import_metadata_cache.dart';
 import 'android_download_storage_controller.dart';
+import 'android_diagnostics_settings.dart';
+import 'android_performance_diagnostics.dart';
 import 'android_exact_copies.dart';
 import 'android_exact_copies_screen.dart';
 import 'android_recording_versions.dart';
@@ -74,6 +76,21 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp>
   late final AndroidRecordingVersions? _recordings;
   late final _updates = widget.dependencies.yandexUpdate;
   late final _tracks = widget.dependencies.repositories.tracks.watchAllTracks();
+  late final _performance =
+      AndroidPerformanceDiagnostics(widget.dependencies.diagnostics,
+          activity: () => {
+                DiagnosticField.playing:
+                    widget.dependencies.playerService.isPlaying,
+                DiagnosticField.preparing:
+                    widget.dependencies.playerService.state.status ==
+                        PlayerPlaybackStatus.loading,
+                DiagnosticField.choosingNext:
+                    widget.dependencies.playbackQueue.state.isChoosingNext,
+                DiagnosticField.importing: _importer.busy,
+                DiagnosticField.downloading: _updates.isWorking,
+                DiagnosticField.checkingVersions: _recordings?.running ?? false,
+                DiagnosticField.comparingAudio: _comparing,
+              });
   bool _wasUpdating = false;
   bool _wasImporting = false;
   bool _inForeground = true;
@@ -220,6 +237,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp>
 
   @override
   void dispose() {
+    _performance.dispose();
     _searchReview?.cancel();
     _importer.removeListener(_pauseReviewsForImport);
     WidgetsBinding.instance.removeObserver(this);
@@ -273,6 +291,7 @@ final class _AndroidPreviewAppState extends State<AndroidPreviewApp>
                     ? Duration.zero
                     : appearanceDuration(_appearance.value.motion),
             home: AndroidLibraryScreen(
+                performance: _performance,
                 appearance: _appearance,
                 copies: _copies,
                 importer: _importer,
@@ -341,6 +360,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
       required this.previous,
       required this.next,
       this.sourceSettings,
+      this.performance,
       this.stop,
       this.appearance,
       this.copies,
@@ -362,6 +382,7 @@ final class AndroidLibraryScreen extends StatefulWidget {
   final Future<void> Function(Track, List<Track>) playTrack;
   final Future<void> Function() previous, next;
   final WidgetBuilder? sourceSettings;
+  final AndroidPerformanceDiagnostics? performance;
   final Future<void> Function()? stop;
   final LibraryVariantRepository? libraryVariants;
   final TrackUserStateRepository? feedbackRepository;
@@ -439,6 +460,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
             ? _AndroidTab.wave
             : _AndroidTab.library;
     _tab = _homeTab;
+    widget.performance?.screen = _tab.index;
     _visited = {_tab};
     _showCopies = widget.copies?.showCopies ?? false;
     widget.copies?.addListener(_onCopiesChanged);
@@ -777,6 +799,8 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     FocusScope.of(context).unfocus();
     setState(() {
       _visited.add(tab);
+      widget.performance?.flushWindow();
+      widget.performance?.screen = tab.index;
       _tab = tab;
     });
     final duration = AppearanceTokens.of(context).duration(context, 205);
@@ -792,26 +816,50 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
     final player = widget.player;
     final queue = widget.queue;
     final copies = widget.copies;
-    Navigator.of(context).push(appearanceRoute<void>(
-        context,
-        (_) => AndroidSettingsScreen(
-              importer: widget.importer,
-              refreshLibrary: () =>
-                  unawaited(_command(widget.importer.refreshSavedFolders)),
-              sourceSettings: widget.sourceSettings,
-              appearance: widget.appearance,
-              copiesScreen: copies == null
-                  ? null
-                  : (_) => AndroidExactCopiesScreen(
-                      copies: copies, importer: widget.importer),
-              queueScreen: queue == null
-                  ? null
-                  : (_) =>
-                      AndroidQueueScreen(queue: queue, onArtist: _openArtist),
-              playback: player is PlaybackTransitions
-                  ? player as PlaybackTransitions
-                  : null,
-            )));
+    final performance = widget.performance;
+    performance?.flushWindow();
+    performance?.screen = 3;
+    unawaited(Navigator.of(context)
+        .push(appearanceRoute<void>(
+            context,
+            (_) => AndroidSettingsScreen(
+                  importer: widget.importer,
+                  refreshLibrary: () =>
+                      unawaited(_command(widget.importer.refreshSavedFolders)),
+                  sourceSettings: widget.sourceSettings,
+                  diagnosticsScreen: performance == null
+                      ? null
+                      : (_) => Scaffold(
+                            appBar: AppBar(title: const Text('Диагностика')),
+                            body: SafeArea(
+                              child: ListView(
+                                padding: const EdgeInsets.all(16),
+                                children: [
+                                  AndroidDiagnosticsSettings(
+                                      diagnostics: performance.journal,
+                                      performance: performance),
+                                ],
+                              ),
+                            ),
+                          ),
+                  appearance: widget.appearance,
+                  copiesScreen: copies == null
+                      ? null
+                      : (_) => AndroidExactCopiesScreen(
+                          copies: copies, importer: widget.importer),
+                  queueScreen: queue == null
+                      ? null
+                      : (_) => AndroidQueueScreen(
+                          queue: queue, onArtist: _openArtist),
+                  playback: player is PlaybackTransitions
+                      ? player as PlaybackTransitions
+                      : null,
+                )))
+        .whenComplete(() {
+      if (!mounted) return;
+      performance?.flushWindow();
+      performance?.screen = _tab.index;
+    }));
   }
 
   void _openQueue() {
@@ -896,6 +944,7 @@ final class _AndroidLibraryScreenState extends State<AndroidLibraryScreen>
                 _tabBody(
                     _AndroidTab.wave,
                     (_) => AndroidWaveScreen(
+                          performance: widget.performance,
                           player: widget.player,
                           queue: queue,
                           playlists: playlists,

@@ -49,7 +49,10 @@ Future<void> _startApplication(
   final schedule = dependencies.yandexSchedule;
   if (schedule != null) {
     unawaited(schedule.initialize());
-    if (Platform.isAndroid) unawaited(serveAndroidYandexJobs(schedule));
+    if (Platform.isAndroid) {
+      unawaited(
+          serveAndroidYandexJobs(schedule, () => dependencies.yandexUpdate));
+    }
   }
 
   WidgetsBinding.instance.addPostFrameCallback((_) {

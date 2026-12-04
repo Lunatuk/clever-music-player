@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:clever_music_player/src/android/android_diagnostics_settings.dart';
+import 'package:clever_music_player/src/android/android_performance_diagnostics.dart';
 import 'package:clever_music_player/src/diagnostics/diagnostics_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +49,60 @@ void main() {
     }
     fail('Expected export result');
   }
+
+  testWidgets(
+      'opt-in performance capture records frames, audio work and lifecycle',
+      (tester) async {
+    final journal = _CaptureDiagnostics();
+    final capture = AndroidPerformanceDiagnostics(journal,
+        activity: () => {DiagnosticField.downloading: true})
+      ..screen = 1;
+    addTearDown(capture.dispose);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: AndroidDiagnosticsSettings(
+            diagnostics: journal, performance: capture),
+      ),
+    ));
+    final toggle =
+        find.byKey(const ValueKey('android-performance-diagnostics'));
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(journal.records, isEmpty);
+    await tester.tap(toggle);
+    await tester.pump();
+    final slow = FrameTiming(
+      vsyncStart: 1000000,
+      buildStart: 1001000,
+      buildFinish: 1040000,
+      rasterStart: 1040000,
+      rasterFinish: 1085000,
+      rasterFinishWallTime: 1085000,
+    );
+    tester.binding.platformDispatcher.onReportTimings!.call([slow]);
+    capture.waveRead(const Duration(milliseconds: 50), usable: false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    final samples = journal.records.where(
+        (record) => record.$1 == DiagnosticEvent.androidPerformanceWindow);
+    expect(samples, hasLength(1));
+    expect(samples.single.$2, containsPair(DiagnosticField.frameCount, 1));
+    expect(samples.single.$2, containsPair(DiagnosticField.slowBuildFrames, 1));
+    expect(
+        samples.single.$2, containsPair(DiagnosticField.slowRasterFrames, 1));
+    expect(samples.single.$2, containsPair(DiagnosticField.waveReadMisses, 1));
+    expect(samples.single.$2, containsPair(DiagnosticField.screen, 1));
+    expect(samples.single.$2, containsPair(DiagnosticField.downloading, true));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(AndroidPerformanceDiagnostics.captureDuration);
+    expect(capture.enabled, isFalse);
+    expect(journal.records.last.$1, DiagnosticEvent.androidPerformanceCapture);
+    expect(journal.records.last.$2,
+        containsPair(DiagnosticField.captureActive, false));
+  });
 
   testWidgets(
       'explicit export passes basename and actual sanitized JSON bytes to system save seam',
@@ -125,6 +181,18 @@ void main() {
 final class _FailedDiagnostics implements DiagnosticsService {
   @override
   Future<File> exportReport() async => throw StateError('PRIVATE_FAILURE');
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw StateError('unused');
+}
+
+final class _CaptureDiagnostics implements DiagnosticsService {
+  final records = <(DiagnosticEvent, Map<DiagnosticField, Object?>)>[];
+  @override
+  void record(DiagnosticEvent event,
+      {Map<DiagnosticField, Object?> fields = const {}, Object? error}) {
+    records.add((event, fields));
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => throw StateError('unused');
 }

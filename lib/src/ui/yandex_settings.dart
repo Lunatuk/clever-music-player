@@ -17,12 +17,16 @@ class YandexSettings extends StatefulWidget {
       this.schedule,
       this.openHelp,
       this.updateDestination,
+      this.startUpdate,
+      this.stopUpdate,
       this.updateActionsBlocked = false});
   final YandexConnectionController controller;
   final YandexLibraryUpdateController? updates;
   final YandexUpdateSchedule? schedule;
   final Future<void> Function()? openHelp;
   final Widget? updateDestination;
+  final Future<void> Function(bool)? startUpdate;
+  final VoidCallback? stopUpdate;
   final bool updateActionsBlocked;
   @override
   State<YandexSettings> createState() => _YandexSettingsState();
@@ -194,6 +198,8 @@ class _YandexSettingsState extends State<YandexSettings> {
             YandexLibraryUpdateSettings(
                 schedule: widget.schedule,
                 controller: widget.updates!,
+                startUpdate: widget.startUpdate,
+                stopUpdate: widget.stopUpdate,
                 destination: widget.updateDestination,
                 actionsBlocked: widget.updateActionsBlocked),
           const SizedBox(height: 12),

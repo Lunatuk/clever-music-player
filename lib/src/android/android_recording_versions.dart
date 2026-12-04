@@ -27,6 +27,7 @@ final class AndroidRecordingVersions {
   LibraryScanControl? _control;
   Future<void>? _pending;
   Completer<void>? _scrolling;
+  bool get running => _pending != null;
 
   void setScrolling(bool scrolling) {
     if (scrolling) {
