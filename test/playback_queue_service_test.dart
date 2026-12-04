@@ -10,6 +10,7 @@ import 'package:clever_music_player/src/player/player_state.dart';
 import 'package:clever_music_player/src/queue/playback_queue_service.dart';
 import 'package:clever_music_player/src/queue/queue_state.dart';
 import 'package:clever_music_player/src/recommendation/recommendation_service.dart';
+import 'package:clever_music_player/src/recommendation/wave_selection.dart';
 import 'package:clever_music_player/src/library/library_management_service.dart';
 import 'package:clever_music_player/src/library/genre_preferences.dart';
 import 'package:clever_music_player/src/library/library_track_variants.dart';
@@ -1990,6 +1991,116 @@ void main() {
 
     await queue.dispose();
     await player.dispose();
+  });
+
+  test('Wave gives featured artists a break across two tracks', () async {
+    final now = DateTime(2026);
+    final previous = _track(
+        id: 1, title: 'First collaboration', artist: 'Host; Гость', now: now);
+    final current = _track(
+        id: 2, title: 'In between', artist: 'Artist; Another; Third', now: now);
+    final repeatPrevious = _track(
+        id: 3, title: 'Another song [ft. гость]', artist: 'New host', now: now);
+    final repeatCurrent = _track(
+        id: 4,
+        title: 'Second collaboration',
+        artist: 'Solo feat. Third',
+        now: now);
+    final fresh = _track(id: 5, title: 'Fresh', artist: 'Different', now: now);
+    final player = _FakePlayerService();
+    final queue = _queue(
+      player: player,
+      tracks: _FakeTrackRepository(
+          [previous, current, repeatPrevious, repeatCurrent, fresh]),
+      events: _FakePlaybackEventRepository([
+        _started(trackId: 1, now: now),
+        _started(trackId: 2, now: now),
+        PlaybackEvent(
+            trackId: 2, type: PlaybackEventType.resumed, occurredAt: now),
+      ]),
+      userState: _FakeTrackUserStateRepository({
+        for (final id in [3, 4])
+          id: TrackUserState(
+              trackId: id,
+              isFavorite: true,
+              userScoreBoost: 50,
+              updatedAt: now),
+      }),
+      now: now,
+    );
+    addTearDown(player.dispose);
+    addTearDown(queue.dispose);
+    await player.playTrack(current);
+
+    await queue.playSmartNext();
+
+    expect(queue.state.recommendationCandidates.map((result) => result.track),
+        [fresh]);
+    expect(player.playedTracks.last, fresh);
+  });
+
+  test('Wave relaxes artist spacing in order within the required genre',
+      () async {
+    final now = DateTime(2026);
+    final previous = _track(
+        id: 1, title: 'Song feat. Guest (Remix)', artist: 'Host', now: now);
+    final current = _track(
+            id: 2,
+            title: 'Current',
+            artist: 'Another, Singer',
+            album: 'Collection',
+            now: now)
+        .copyWith(albumArtist: 'Various Artists');
+    final repeatPrevious = _track(
+            id: 3, title: 'Previously heard artist', artist: 'Guest', now: now)
+        .copyWith(genre: 'rock');
+    final repeatCurrent =
+        _track(id: 4, title: 'Current artist', artist: 'Singer', now: now)
+            .copyWith(genre: 'rock');
+    final sameAlbum = _track(
+            id: 5,
+            title: 'Same album',
+            artist: 'Different',
+            album: 'Collection',
+            now: now)
+        .copyWith(albumArtist: 'Various Artists', genre: 'rock');
+    final wrongGenre =
+        _track(id: 6, title: 'Wrong genre', artist: 'Fresh artist', now: now)
+            .copyWith(genre: 'jazz');
+    for (final (excluded, expected) in [
+      (<int>[], sameAlbum),
+      ([5], repeatPrevious),
+      ([5, 3], repeatCurrent),
+    ]) {
+      final states = _FakeTrackUserStateRepository({
+        for (final id in excluded)
+          id: TrackUserState(trackId: id, rating: 1, updatedAt: now),
+      });
+      final ranked = await loadWaveCandidates(
+        RecommendationService(
+          tracks: _FakeTrackRepository([
+            previous,
+            current,
+            repeatPrevious,
+            repeatCurrent,
+            sameAlbum,
+            wrongGenre
+          ]),
+          trackUserState: states,
+          playbackEvents:
+              _FakePlaybackEventRepository([_started(trackId: 1, now: now)]),
+        ),
+        (
+          filter: const GenreFilter(included: {'rock'}),
+          evidence: const LibraryVariantEvidence(),
+          current: current,
+          excludedSources: const {},
+          mode: WaveMode.favorites,
+          generatedAt: now,
+        ),
+      );
+      expect(ranked.recommendations.map((result) => result.track), [expected]);
+    }
   });
 
   test('wave finds an eligible track beyond the former top twenty', () async {

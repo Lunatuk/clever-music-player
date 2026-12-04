@@ -3,6 +3,7 @@ import '../domain/models/models.dart';
 import '../domain/repositories/track_repository.dart';
 import '../domain/repositories/track_user_state_repository.dart';
 import '../library/library_track_variants.dart';
+import 'artist_credits.dart';
 import 'listening_preferences.dart';
 import 'recommendation_service.dart';
 
@@ -116,23 +117,27 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
           .any((track) => isExcludedFromRecommendations(states[track.id])))
         selectLibraryTrackVersion(entry.value, entry.key.preferredId, evidence),
   ];
+  final artistCredits = RecommendationArtistCredits();
   final guarded = _applyRepeatGuard(
       currentTrack: request.current,
       candidates: candidates,
       recentEvents: recentEvents,
       tracks: historyTracks,
-      groupById: groupById);
-  final recommendations = service.recommendFromInput(RecommendationInput(
-      tracks: guarded.candidates,
-      historyTracks: historyTracks,
-      preferenceTracks: tracks,
-      recordingKey: (track) => _waveRecordingKey(track, groupById),
-      userStates: states,
-      recentEvents: recentEvents,
-      waveMode: request.mode,
-      genrePreference: filter,
-      limit: 20,
-      generatedAt: request.generatedAt));
+      groupById: groupById,
+      artistCredits: artistCredits);
+  final recommendations = service.recommendFromInput(
+      RecommendationInput(
+          tracks: guarded.candidates,
+          historyTracks: historyTracks,
+          preferenceTracks: tracks,
+          recordingKey: (track) => _waveRecordingKey(track, groupById),
+          userStates: states,
+          recentEvents: recentEvents,
+          waveMode: request.mode,
+          genrePreference: filter,
+          limit: 20,
+          generatedAt: request.generatedAt),
+      artistCredits: artistCredits);
   return (
     indexedCount: tracks.length,
     recommendations: recommendations,
@@ -149,21 +154,23 @@ _RepeatGuardResult _applyRepeatGuard({
   required List<PlaybackEvent> recentEvents,
   required List<Track> tracks,
   required Map<int, LibraryTrackVariants> groupById,
+  required RecommendationArtistCredits artistCredits,
 }) {
   final signals = _RepeatGuardSignals.from(
     currentTrack: currentTrack,
     recentEvents: recentEvents,
     tracks: tracks,
     groupById: groupById,
+    artistCredits: artistCredits,
   );
 
   // Keep the least repetitive tier present anywhere in the eligible pool.
-  var bestTier = 3;
+  var bestTier = _RepeatTier.currentRecording;
   final guarded = <Track>[];
   for (final track in candidates) {
     final tier = signals.tierFor(track);
-    if (tier > bestTier) continue;
-    if (tier < bestTier) {
+    if (tier.index > bestTier.index) continue;
+    if (tier.index < bestTier.index) {
       bestTier = tier;
       guarded.clear();
     }
@@ -173,6 +180,15 @@ _RepeatGuardResult _applyRepeatGuard({
     candidates: guarded,
     filteredCount: candidates.length - guarded.length,
   );
+}
+
+enum _RepeatTier {
+  fresh,
+  recentAlbum,
+  previousArtists,
+  latestArtists,
+  recentRecording,
+  currentRecording,
 }
 
 final class _RepeatGuardResult {
@@ -197,36 +213,40 @@ final class _RepeatGuardSignals {
   const _RepeatGuardSignals({
     required this.currentTrackKey,
     required this.recentTrackKeys,
-    required this.recentArtistKeys,
+    required this.artistHistory,
     required this.recentAlbumKeys,
     required this.groupById,
+    required this.artistCredits,
   });
 
   final Object? currentTrackKey;
   final Set<Object> recentTrackKeys;
-  final Set<String> recentArtistKeys;
+  final List<Set<String>> artistHistory;
   final Set<(String?, String)> recentAlbumKeys;
   final Map<int, LibraryTrackVariants> groupById;
+  final RecommendationArtistCredits artistCredits;
 
   static _RepeatGuardSignals from({
     required Track? currentTrack,
     required Iterable<PlaybackEvent> recentEvents,
     required Iterable<Track> tracks,
     required Map<int, LibraryTrackVariants> groupById,
+    required RecommendationArtistCredits artistCredits,
   }) {
     final tracksById = {
       for (final track in tracks)
         if (track.id != null) track.id!: track,
     };
     final recentTrackKeys = <Object>{};
-    final recentArtistKeys = <String>{};
+    final artistHistory = <Set<String>>[];
+    final artistHistoryRecordings = <Object>{};
     final recentAlbumKeys = <(String?, String)>{};
 
-    void addArtistAlbum(Track? track) {
-      final artistKey =
-          _normalizedMetadataKey(track?.artist ?? track?.albumArtist);
-      if (artistKey != null && recentArtistKeys.length < 2) {
-        recentArtistKeys.add(artistKey);
+    void addArtistAlbum(Track track, Object recording) {
+      // Count recordings rather than names or playback events. All credited
+      // artists occupy the same history slot, including on collaborations.
+      if (artistHistory.length < 2 && artistHistoryRecordings.add(recording)) {
+        artistHistory.add(artistCredits.forTrack(track));
       }
 
       final albumKey = recommendationAlbumKey(track);
@@ -235,7 +255,10 @@ final class _RepeatGuardSignals {
       }
     }
 
-    addArtistAlbum(currentTrack);
+    final currentTrackKey = currentTrack == null
+        ? null
+        : _waveRecordingKey(currentTrack, groupById);
+    if (currentTrack != null) addArtistAlbum(currentTrack, currentTrackKey!);
 
     for (final event in recentEvents) {
       if (!_countsAsRecentListening(event.type)) {
@@ -243,42 +266,47 @@ final class _RepeatGuardSignals {
       }
 
       final track = tracksById[event.trackId];
+      final key =
+          track == null ? event.trackId : _waveRecordingKey(track, groupById);
       if (recentTrackKeys.length < 3) {
-        recentTrackKeys.add(track == null
-            ? event.trackId
-            : _waveRecordingKey(track, groupById));
+        recentTrackKeys.add(key);
       }
-      addArtistAlbum(track);
+      if (track != null) addArtistAlbum(track, key);
 
       if (recentTrackKeys.length >= 3 &&
-          recentArtistKeys.length >= 2 &&
+          artistHistory.length >= 2 &&
           recentAlbumKeys.length >= 2) {
         break;
       }
     }
 
     return _RepeatGuardSignals(
-      currentTrackKey: currentTrack == null
-          ? null
-          : _waveRecordingKey(currentTrack, groupById),
+      currentTrackKey: currentTrackKey,
       recentTrackKeys: recentTrackKeys,
-      recentArtistKeys: recentArtistKeys,
+      artistHistory: artistHistory,
       recentAlbumKeys: recentAlbumKeys,
       groupById: groupById,
+      artistCredits: artistCredits,
     );
   }
 
-  int tierFor(Track track) {
+  _RepeatTier tierFor(Track track) {
     final key = _waveRecordingKey(track, groupById);
-    if (key == currentTrackKey) return 3;
-    if (recentTrackKeys.contains(key)) return 2;
-    final artistKey = _normalizedMetadataKey(track.artist ?? track.albumArtist);
-    final albumKey = recommendationAlbumKey(track);
-    if (recentArtistKeys.contains(artistKey) ||
-        recentAlbumKeys.contains(albumKey)) {
-      return 1;
+    if (key == currentTrackKey) return _RepeatTier.currentRecording;
+    if (recentTrackKeys.contains(key)) return _RepeatTier.recentRecording;
+    if (artistHistory.isNotEmpty) {
+      final artists = artistCredits.forTrack(track);
+      if (artists.any(artistHistory.first.contains)) {
+        return _RepeatTier.latestArtists;
+      }
+      if (artistHistory.length == 2 &&
+          artists.any(artistHistory.last.contains)) {
+        return _RepeatTier.previousArtists;
+      }
     }
-    return 0;
+    return recentAlbumKeys.contains(recommendationAlbumKey(track))
+        ? _RepeatTier.recentAlbum
+        : _RepeatTier.fresh;
   }
 
   static bool _countsAsRecentListening(PlaybackEventType type) {
@@ -299,11 +327,3 @@ final class _RepeatGuardSignals {
 Object _waveRecordingKey(
         Track track, Map<int, LibraryTrackVariants> groupById) =>
     groupById[track.id]?.identity ?? recommendationRecordingKey(track);
-
-String? _normalizedMetadataKey(String? value) {
-  final normalized = value?.trim().toLowerCase();
-  if (normalized == null || normalized.isEmpty) {
-    return null;
-  }
-  return normalized;
-}

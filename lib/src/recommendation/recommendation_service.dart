@@ -1,6 +1,7 @@
 import '../domain/models/models.dart';
 import '../domain/repositories/repositories.dart';
 import '../library/exact_track_copies.dart';
+import 'artist_credits.dart';
 import 'listening_preferences.dart';
 
 final class RecommendationService {
@@ -44,7 +45,10 @@ final class RecommendationService {
     );
   }
 
-  List<RecommendationResult> recommendFromInput(RecommendationInput input) {
+  List<RecommendationResult> recommendFromInput(
+    RecommendationInput input, {
+    RecommendationArtistCredits? artistCredits,
+  }) {
     if (input.limit <= 0) {
       return const [];
     }
@@ -52,8 +56,10 @@ final class RecommendationService {
     final candidates = withoutExactTrackCopies(
       input.tracks.where((track) => !track.isMissing),
     );
+    final credits = artistCredits ?? RecommendationArtistCredits();
     final history = _RecommendationHistory.from(
       recentEvents: input.recentEvents,
+      artistCredits: credits,
       tracksById: {
         for (final track in input.historyTracks ?? candidates)
           if (track.id != null) track.id!: track,
@@ -62,6 +68,7 @@ final class RecommendationService {
     final preferences = ListeningPreferences(
       input.preferenceTracks ?? input.tracks,
       recordingKey: input.recordingKey ?? recommendationRecordingKey,
+      artistCredits: credits,
       includeParentGenres: input.genrePreference.subgenres,
       evidenceFor: (track) {
         final state = input.userStates[track.id];
@@ -93,13 +100,15 @@ final class RecommendationService {
         continue;
       }
 
-      final affinity = preferences.forTrack(track);
+      final artists = credits.forTrack(track);
+      final affinity = preferences.forTrack(track, artists);
       final scored = _scoreTrack(
         track: track,
         state: state,
         history: history,
         waveMode: input.waveMode,
         generatedAt: input.generatedAt,
+        recentArtistRank: history.artistRank(artists),
         artistTaste: affinity.artist * artistWeight,
         genreTaste: affinity.genre * genreWeight,
       );
@@ -135,6 +144,7 @@ final class RecommendationService {
     required _RecommendationHistory history,
     required WaveMode waveMode,
     required DateTime generatedAt,
+    required int? recentArtistRank,
     required double artistTaste,
     required double genreTaste,
   }) {
@@ -199,9 +209,6 @@ final class RecommendationService {
       );
     }
 
-    final artistKey = _normalizeKey(track.artist ?? track.albumArtist);
-    final recentArtistRank =
-        artistKey == null ? null : history.recentArtistRank[artistKey];
     if (recentArtistRank != null && recentTrackRank != 0) {
       addReason(
         'artist_repeat_penalty',
@@ -469,9 +476,19 @@ final class _RecommendationHistory {
   final Map<(String?, String), int> recentAlbumRank;
   final Map<int, PlaybackEvent> latestOutcome;
 
+  int? artistRank(Set<String> artists) {
+    int? nearest;
+    for (final artist in artists) {
+      final rank = recentArtistRank[artist];
+      if (rank != null && (nearest == null || rank < nearest)) nearest = rank;
+    }
+    return nearest;
+  }
+
   static _RecommendationHistory from({
     required Iterable<PlaybackEvent> recentEvents,
     required Map<int, Track> tracksById,
+    required RecommendationArtistCredits artistCredits,
   }) {
     final recentTrackRank = <int, int>{};
     final recentArtistRank = <String, int>{};
@@ -497,9 +514,8 @@ final class _RecommendationHistory {
       recentTrackRank.putIfAbsent(event.trackId, () => rank);
 
       final track = tracksById[event.trackId];
-      final artistKey = _normalizeKey(track?.artist ?? track?.albumArtist);
-      if (artistKey != null) {
-        recentArtistRank.putIfAbsent(artistKey, () => rank);
+      for (final artist in artistCredits.forTrack(track)) {
+        recentArtistRank.putIfAbsent(artist, () => rank);
       }
 
       final albumKey = recommendationAlbumKey(track);

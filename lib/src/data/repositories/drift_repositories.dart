@@ -1145,6 +1145,8 @@ final class DriftPlaybackEventRepository implements PlaybackEventRepository {
               expression: table.occurredAt,
               mode: OrderingMode.desc,
             ),
+        // SQLite stores these timestamps with second precision.
+        (table) => OrderingTerm.desc(table.id),
       ])
       ..limit(limit);
 

@@ -4,6 +4,7 @@ import '../domain/models/audio_document_identity.dart';
 import '../domain/models/genre_filter.dart';
 import '../domain/models/track.dart';
 import '../library/file_content_hasher.dart';
+import 'artist_credits.dart';
 
 Object recommendationRecordingKey(Track track) =>
     verifiedFileContentKey(track.contentHash,
@@ -25,6 +26,7 @@ final class ListeningPreferences {
     Iterable<Track> tracks, {
     required double Function(Track) evidenceFor,
     required Object Function(Track) recordingKey,
+    required RecommendationArtistCredits artistCredits,
     required bool includeParentGenres,
   })  : _recordingKey = recordingKey,
         _includeParentGenres = includeParentGenres {
@@ -44,7 +46,7 @@ final class ListeningPreferences {
     for (final entry in recordings.entries) {
       if (blocked.contains(entry.key)) continue;
       final vote = (
-        artists: _artistKeys(entry.value.track),
+        artists: artistCredits.forTrack(entry.value.track),
         genres: _genreKeys(entry.value.track),
         weight: entry.value.weight,
       );
@@ -59,12 +61,10 @@ final class ListeningPreferences {
   final _votes = <Object, _PreferenceVote>{};
   final _artists = <String, double>{};
   final _genres = <String, double>{};
-  final _artistCache = <String, Set<String>>{};
   final _genreCache = <String, Set<String>>{};
 
-  ({double artist, double genre}) forTrack(Track track) {
+  ({double artist, double genre}) forTrack(Track track, Set<String> artists) {
     if (_artists.isEmpty && _genres.isEmpty) return (artist: 0, genre: 0);
-    final artists = _artists.isEmpty ? const <String>{} : _artistKeys(track);
     final genres = _genres.isEmpty ? const <String>{} : _genreKeys(track);
     if (!artists.any(_artists.containsKey) &&
         !genres.any(_genres.containsKey)) {
@@ -75,26 +75,6 @@ final class ListeningPreferences {
       artist: _strength(_artists, artists, own?.artists, own?.weight ?? 0),
       genre: _strength(_genres, genres, own?.genres, own?.weight ?? 0),
     );
-  }
-
-  Set<String> _artistKeys(Track track) {
-    final credit = track.artist ?? track.albumArtist;
-    if (credit == null) return const {};
-    return _artistCache.putIfAbsent(credit, () {
-      const unknown = {
-        '',
-        'unknown artist',
-        'неизвестный исполнитель',
-        'various artists',
-        'разные исполнители',
-      };
-      return {
-        for (final part in credit.split(';'))
-          if (part.trim().toLowerCase() case final artist
-              when !unknown.contains(artist))
-            artist
-      };
-    });
   }
 
   Set<String> _genreKeys(Track track) {

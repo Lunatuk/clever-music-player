@@ -162,6 +162,42 @@ void main() {
     );
   });
 
+  test('guest credits contribute one preference and one repeat penalty',
+      () async {
+    final now = DateTime(2026);
+    final service = RecommendationService(
+      tracks: _FakeTrackRepository([
+        _track(id: 1, title: 'Liked', artist: 'Host; First; Second', now: now),
+        _track(
+            id: 2,
+            title: 'Another song (featuring FIRST & Second)',
+            artist: 'Other host',
+            now: now),
+        _track(id: 3, title: 'Fresh', artist: 'First Aid Kit', now: now),
+      ]),
+      trackUserState: _FakeTrackUserStateRepository({
+        1: TrackUserState(trackId: 1, isFavorite: true, updatedAt: now),
+      }),
+      playbackEvents: _FakePlaybackEventRepository([
+        PlaybackEvent(
+            trackId: 1, type: PlaybackEventType.started, occurredAt: now),
+      ]),
+    );
+
+    final results = await service.recommend(now: now);
+    final guest = results.firstWhere((item) => item.track.id == 2);
+    expect(guest.reasons.singleWhere((r) => r.code == 'familiar_artist').weight,
+        1.5);
+    expect(
+        guest.reasons
+            .singleWhere((r) => r.code == 'artist_repeat_penalty')
+            .weight,
+        -14);
+    final fresh = results.firstWhere((item) => item.track.id == 3);
+    expect(fresh.reasons.map((r) => r.code),
+        isNot(contains(anyOf('familiar_artist', 'artist_repeat_penalty'))));
+  });
+
   test('favorites mode boosts liked tracks without extreme weight', () async {
     final now = DateTime(2026);
     final service = RecommendationService(

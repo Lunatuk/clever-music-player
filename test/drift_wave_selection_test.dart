@@ -109,4 +109,54 @@ void main() {
           isNot(contains('familiar_genre')));
     }
   });
+
+  test('Wave worker uses the newest feature when events share a timestamp',
+      () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repositories = DriftRepositories(database);
+    final now = DateTime.utc(2026);
+    await database.batch((batch) => batch.insertAll(database.tracks, [
+          for (final (id, artist, title, genre) in [
+            (1, 'Older', 'First', 'jazz'),
+            (2, 'Host', 'Collaboration (feat. Guest)', 'jazz'),
+            (3, 'In between', 'Current', 'jazz'),
+            (4, 'New host; GUEST', 'Favorite', 'rock'),
+            (5, 'Fresh', 'Alternative', 'rock'),
+          ])
+            TracksCompanion.insert(
+              id: Value(id),
+              filePath: 'content://test/document/$id',
+              title: Value(title),
+              artist: Value(artist),
+              genre: Value(genre),
+              addedAt: now,
+              updatedAt: now,
+            ),
+        ]));
+    for (final id in [1, 2, 3]) {
+      await repositories.playbackEvents.addEvent(PlaybackEvent(
+        trackId: id,
+        type: PlaybackEventType.started,
+        occurredAt: now,
+      ));
+    }
+    await repositories.trackUserState.upsertState(
+        TrackUserState(trackId: 4, isFavorite: true, updatedAt: now));
+
+    final ranked = await loadDriftWaveCandidates(
+      database,
+      (
+        filter: const GenreFilter(included: {'rock'}),
+        evidence: const LibraryVariantEvidence(),
+        current: null,
+        excludedSources: const {},
+        mode: WaveMode.favorites,
+        generatedAt: now,
+      ),
+      shareDocumentFeedback: true,
+    );
+
+    expect(ranked.recommendations.map((item) => item.track.id), [5]);
+  });
 }
