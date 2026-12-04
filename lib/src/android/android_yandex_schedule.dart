@@ -77,6 +77,20 @@ Future<bool> _runManual(YandexLibraryUpdateController update, int request,
   }
 }
 
+void _cancelManual(YandexLibraryUpdateController update, Object? details) {
+  update.cancelBackground();
+  if (details is! Map) return;
+  update.diagnostics.record(DiagnosticEvent.androidDownloadJob, fields: {
+    DiagnosticField.backgroundAction: 6,
+    if (details['cause'] case final int value)
+      DiagnosticField.backgroundStopCause: value,
+    if (details['reason'] case final int value)
+      DiagnosticField.backgroundStopReason: value,
+    if (details['elapsedMs'] case final int value)
+      DiagnosticField.elapsedMs: value,
+  });
+}
+
 Future<void> serveAndroidYandexJobs(YandexUpdateSchedule schedule,
     YandexLibraryUpdateController Function() updates) async {
   bool cancelled = false;
@@ -96,7 +110,7 @@ Future<void> serveAndroidYandexJobs(YandexUpdateSchedule schedule,
         updates().setManualPending(call.arguments == true);
       case 'cancelManual':
         cancelled = true;
-        updates().cancelBackground();
+        _cancelManual(updates(), call.arguments);
       case 'cancel':
         schedule.cancel();
     }
@@ -170,7 +184,9 @@ Future<void> serveColdAndroidYandexJobs() async {
         schedule?.cancel();
       case 'cancelManual':
         cancelled = true;
-        activeUpdate?.cancelBackground();
+        if (activeUpdate case final update?) {
+          _cancelManual(update, call.arguments);
+        }
     }
   });
   await _channel.invokeMethod<void>('ready');

@@ -1,8 +1,8 @@
 # Clever Music Player
 
-The current release is **0.31.0 (2106)**. Android runs manual library updates
-as system-managed download jobs and offers an opt-in performance capture for
-diagnosing UI stalls.
+The current release is **0.31.1 (2107)**. Android manual library updates use
+a persisted download job with a regular progress notification. The app also
+offers an opt-in performance capture for diagnosing UI stalls.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

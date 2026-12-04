@@ -32,6 +32,7 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
             when (call.method) {
                 "attachApp" -> YandexJobRuntime.attachApp(channel, result)
                 "ready" -> {
+                    replaceLegacyManualJob(context)
                     YandexJobRuntime.setAppReady(channel)
                     result.success(manualPending(context))
                 }
@@ -68,14 +69,8 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
     }
 
     private fun startManual(request: Long): Boolean {
-        val scheduler = context.getSystemService(JobScheduler::class.java)
         if (request <= 0L || manualPending(context)) return false
-        val info = JobInfo.Builder(MANUAL_JOB_ID, ComponentName(context, YandexUpdateJobService::class.java))
-            .setPersisted(true)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setExtras(PersistableBundle().apply { putLong("request", request) })
-        if (Build.VERSION.SDK_INT >= 34) info.setUserInitiated(true)
-        val scheduled = scheduler.schedule(info.build()) == JobScheduler.RESULT_SUCCESS
+        val scheduled = scheduleManualJob(context, request, allowExpedited = true)
         if (scheduled) {
             YandexJobRuntime.cancelAuto()
             channel.invokeMethod("manualPending", true)
@@ -139,6 +134,7 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
         channel.invokeMethod("probe", null, object : MethodChannel.Result {
             override fun success(result: Any?) {
                 if (result == true) {
+                    replaceLegacyManualJob(context)
                     YandexJobRuntime.setAppReady(channel)
                     channel.invokeMethod("manualPending", manualPending(context))
                 }
@@ -155,3 +151,32 @@ class YandexSchedulePlugin : FlutterPlugin, ActivityAware {
 
 internal fun manualPending(context: Context): Boolean =
     context.getSystemService(JobScheduler::class.java).getPendingJob(MANUAL_JOB_ID) != null
+
+/** Replace the persisted 0.31.0 job while keeping its Dart request and batch. */
+internal fun replaceLegacyManualJob(context: Context) {
+    if (Build.VERSION.SDK_INT < 34) return
+    val old = context.getSystemService(JobScheduler::class.java).getPendingJob(MANUAL_JOB_ID)
+    if (old?.isUserInitiated != true) return
+    val request = old.extras.getLong("request")
+    if (request > 0) scheduleManualJob(context, request, allowExpedited = false)
+}
+
+private fun scheduleManualJob(context: Context, request: Long, allowExpedited: Boolean): Boolean {
+    val scheduler = context.getSystemService(JobScheduler::class.java)
+    fun schedule(expedited: Boolean): Boolean {
+        val job = JobInfo.Builder(MANUAL_JOB_ID, ComponentName(context, YandexUpdateJobService::class.java))
+            .setPersisted(true)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setExtras(PersistableBundle().apply { putLong("request", request) })
+        if (Build.VERSION.SDK_INT >= 31 && expedited) job.setExpedited(true)
+        if (Build.VERSION.SDK_INT >= 33 && !expedited) job.setPriority(JobInfo.PRIORITY_HIGH)
+        return try {
+            scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS
+        } catch (_: IllegalStateException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+    return allowExpedited && Build.VERSION.SDK_INT >= 31 && schedule(true) || schedule(false)
+}

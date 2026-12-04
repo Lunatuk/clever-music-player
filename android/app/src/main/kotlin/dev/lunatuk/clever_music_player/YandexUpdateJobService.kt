@@ -36,6 +36,10 @@ private val JobParameters.manual get() = jobId == MANUAL_JOB_ID
 
 class YandexUpdateJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
+        if (params.manual && Build.VERSION.SDK_INT >= 34 && params.isUserInitiatedJob) {
+            replaceLegacyManualJob(this)
+            return false
+        }
         if (!params.manual && !hasAllowedDefaultNetwork(params)) return false
         if (params.manual) showProgress(params)
         return YandexJobRuntime.start(this, params)
@@ -54,8 +58,7 @@ class YandexUpdateJobService : JobService() {
 
     internal fun showProgress(params: JobParameters, completed: Int = 0) {
         val manager = getSystemService(NotificationManager::class.java)
-        val userInitiated = Build.VERSION.SDK_INT >= 34 && params.manual
-        if (!userInitiated && !manager.areNotificationsEnabled()) return
+        if (!manager.areNotificationsEnabled()) return
         val notificationId = if (params.manual) MANUAL_JOB_ID else NOTIFICATION_ID
         val channel = if (params.manual) MANUAL_NOTIFICATION_CHANNEL else NOTIFICATION_CHANNEL
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -91,11 +94,7 @@ class YandexUpdateJobService : JobService() {
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
             .build()
         try {
-            if (Build.VERSION.SDK_INT >= 34 && userInitiated) {
-                setNotification(params, notificationId, notification, JOB_END_NOTIFICATION_POLICY_REMOVE)
-            } else {
-                manager.notify(notificationId, notification)
-            }
+            manager.notify(notificationId, notification)
         } catch (_: SecurityException) {
             // A permission revoked during a job does not prevent downloads.
         }
@@ -134,6 +133,7 @@ internal object YandexJobRuntime {
         var userStopped = false
         var retry = false
         var completed = 0
+        var startedAt = 0L
         var lastProgress = 0L
         var networkCallback: ConnectivityManager.NetworkCallback? = null
         lateinit var timeout: Runnable
@@ -152,7 +152,7 @@ internal object YandexJobRuntime {
         } else {
             // Finish the cold connection before the GUI opens another one.
             appWaiting = result
-            cancel(active, retry = active.params.manual)
+            cancel(active, retry = active.params.manual, cause = CancelCause.APP_HANDOFF)
         }
     }
 
@@ -238,22 +238,27 @@ internal object YandexJobRuntime {
         }
         active.channel = channel
         active.started = true
+        active.startedAt = SystemClock.elapsedRealtime()
         handler.removeCallbacks(active.timeout)
         if (!active.params.manual) handler.postDelayed(active.timeout, TimeUnit.MINUTES.toMillis(8))
         val connectivity = active.service.getSystemService(ConnectivityManager::class.java)
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onLost(network: Network) = checkNetwork()
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = checkNetwork()
-            private fun checkNetwork() {
-                handler.post {
-                    if (work === active && !active.service.hasAllowedDefaultNetwork(active.params)) {
-                        cancel(active, retry = active.params.manual)
+        // JobScheduler monitors the required network for manual transfers.
+        // Keep the extra default-network check only for the schedule's Wi-Fi rule.
+        if (active.params.extras.getBoolean("unmetered")) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) = checkNetwork()
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = checkNetwork()
+                private fun checkNetwork() {
+                    handler.post {
+                        if (work === active && !active.service.hasAllowedDefaultNetwork(active.params)) {
+                            cancel(active)
+                        }
                     }
                 }
             }
+            connectivity.registerDefaultNetworkCallback(callback)
+            active.networkCallback = callback
         }
-        connectivity.registerDefaultNetworkCallback(callback)
-        active.networkCallback = callback
         if (!active.params.manual) active.service.showProgress(active.params)
         val request = if (active.params.manual) active.params.extras.getLong("request") else null
         channel.invokeMethod(if (request == null) "run" else "runManual", request, object : MethodChannel.Result {
@@ -266,20 +271,21 @@ internal object YandexJobRuntime {
     }
 
     fun stop(service: YandexUpdateJobService, params: JobParameters): Boolean {
+        if (params.manual && Build.VERSION.SDK_INT >= 34 && params.isUserInitiatedJob) return false
         val active = work?.takeIf { it.service === service && it.params.jobId == params.jobId }
-        val userStopped = (Build.VERSION.SDK_INT >= 31 &&
-            params.stopReason == JobParameters.STOP_REASON_USER) || active?.userStopped == true
+        val stopReason = if (Build.VERSION.SDK_INT >= 31) params.stopReason else null
+        val userStopped = stopReason == JobParameters.STOP_REASON_USER || active?.userStopped == true
         val retry = params.manual && !userStopped
         if (active == null) return retry
         active.stoppedBySystem = true
-        cancel(active, retry)
+        cancel(active, retry, CancelCause.SYSTEM, stopReason)
         return retry
     }
 
     fun stopManual(context: Context) {
         work?.takeIf { it.params.manual }?.let {
             it.userStopped = true
-            cancel(it)
+            cancel(it, cause = CancelCause.USER)
         }
         context.getSystemService(JobScheduler::class.java).cancel(MANUAL_JOB_ID)
         app?.invokeMethod("manualPending", false)
@@ -299,14 +305,26 @@ internal object YandexJobRuntime {
         active.service.showProgress(active.params, completed)
     }
 
-    private fun cancel(active: Work, retry: Boolean = false) {
+    private enum class CancelCause(val code: Int) { SYSTEM(1), USER(2), APP_HANDOFF(3) }
+
+    private fun cancel(active: Work, retry: Boolean = false,
+                       cause: CancelCause? = null, stopReason: Int? = null) {
         active.retry = (active.retry || retry) && !active.userStopped
         if (active.cancelled) return
         active.cancelled = true
         if (!active.started) {
             finish(active)
         } else {
-            active.channel?.invokeMethod(if (active.params.manual) "cancelManual" else "cancel", null)
+            if (active.params.manual) {
+                active.channel?.invokeMethod("cancelManual", mapOf(
+                    "cause" to cause?.code,
+                    "reason" to stopReason,
+                    "retry" to active.retry,
+                    "elapsedMs" to (SystemClock.elapsedRealtime() - active.startedAt),
+                ))
+            } else {
+                active.channel?.invokeMethod("cancel", null)
+            }
         }
     }
 

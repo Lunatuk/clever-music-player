@@ -36,6 +36,48 @@ void main() {
 
   Future<List<DownloadJob>> jobs() => x.f.repositories.downloadJobs.listJobs();
 
+  test(
+      'a system interruption during file checks leaves the manual request resumable',
+      () async {
+    await x.updates.close();
+    x.updates = x.newController(background: true);
+    await x.ready();
+    x.tracks = [yandexTrack('001'), yandexTrack('2')];
+    await x.asset();
+    final checking = Completer<void>(), releaseCheck = Completer<void>();
+    x.probe.onProbe = (_) async {
+      checking.complete();
+      await releaseCheck.future;
+    };
+    var request = 0;
+    await x.updates.requestBackground(false, (id) async {
+      request = id;
+      x.updates.setManualPending(true);
+      return true;
+    });
+    var stopped = false;
+    final initial = x.updates.runBackground(request, cancelled: () => stopped);
+    await checking.future.timeout(const Duration(seconds: 3));
+    expect(x.updates.stage, YandexUpdateStage.checkingFiles);
+    stopped = true;
+    x.updates.cancelBackground();
+    releaseCheck.complete();
+    await initial;
+    expect(x.updates.failure, YandexUpdateFailure.cancelled);
+    expect(x.fakeRunner.calls, 0);
+
+    await x.updates.close();
+    x.updates = x.newController(background: true);
+    x.updates.setManualPending(true);
+    x.probe.onProbe = null;
+    x.f.now = x.f.now.add(const Duration(seconds: 30));
+    expect(await x.updates.runBackground(request, cancelled: () => false),
+        isFalse);
+    expect(x.updates.failure, isNull);
+    expect(x.fakeRunner.calls, 1);
+    expect((await jobs()).map((job) => job.key.identity.externalId), ['2']);
+  });
+
   test('manual Android request resumes its saved batch after interruption',
       () async {
     await x.updates.close();

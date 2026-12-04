@@ -92,6 +92,8 @@ enum DiagnosticEvent {
 
 enum DiagnosticField {
   backgroundAction,
+  backgroundStopCause,
+  backgroundStopReason,
   captureActive,
   captureElapsedMs,
   lifecycleState,
