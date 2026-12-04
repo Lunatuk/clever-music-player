@@ -1167,7 +1167,8 @@ final class DriftPlaybackEventRepository implements PlaybackEventRepository {
   }
 }
 
-final class DriftTrackUserStateRepository implements TrackUserStateRepository {
+final class DriftTrackUserStateRepository
+    implements TrackUserStateRepository, WaveTrackStateRepository {
   const DriftTrackUserStateRepository(this._database,
       {this.shareDocumentFeedback = false});
 
@@ -1276,6 +1277,32 @@ final class DriftTrackUserStateRepository implements TrackUserStateRepository {
       }
     }
     return states;
+  }
+
+  @override
+  Future<Map<int, TrackUserState>> findWaveStates({
+    required Set<int> available,
+    required Set<int> candidates,
+  }) async {
+    if (shareDocumentFeedback ||
+        candidates.length == available.length ||
+        candidates.length > 512) {
+      return findByTrackIds(available);
+    }
+    // A selective genre filter needs listening stats for candidates only.
+    // Other recordings still contribute their explicit opinions.
+    final rows = await (_database.select(_database.trackUserStates)
+          ..where((table) =>
+              table.trackId.isIn(candidates) |
+              table.isFavorite.equals(true) |
+              table.isHidden.equals(true) |
+              table.rating.isNotNull()))
+        .get();
+    return {
+      for (final row in rows)
+        if (available.contains(row.trackId))
+          row.trackId: trackUserStateFromRow(row),
+    };
   }
 
   @override

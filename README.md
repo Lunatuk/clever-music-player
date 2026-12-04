@@ -1,7 +1,7 @@
 # Clever Music Player
 
-The current Android and Windows release is **0.28.0 (2101)**. Wave uses
-measured listening time to distinguish early skips from completed listens.
+The current Android and Windows release is **0.29.0 (2102)**. Wave learns
+local artist and genre preferences from ratings and completed listens.
 See the
 [manual checks](docs/MANUAL_CHECKS.md) and [roadmap](docs/ROADMAP.md).
 

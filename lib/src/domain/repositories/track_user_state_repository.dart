@@ -24,3 +24,11 @@ abstract interface class TrackUserStateRepository {
 
   Future<void> deleteState(int trackId);
 }
+
+abstract interface class WaveTrackStateRepository {
+  /// Full state for candidates and explicit feedback from the available library.
+  Future<Map<int, TrackUserState>> findWaveStates({
+    required Set<int> available,
+    required Set<int> candidates,
+  });
+}

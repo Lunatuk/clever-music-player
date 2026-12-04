@@ -179,7 +179,8 @@ final class PlaybackQueueService {
   final TrackUserStateRepository _trackUserState;
   final PlaybackEventRepository _playbackEvents;
   late final LoadWaveCandidates _loadWaveCandidates;
-  (WaveSelectionRequest, Future<WaveSelectionCandidates>)? _pendingWave;
+  (WaveSelectionRequest, int, Future<WaveSelectionCandidates>)? _pendingWave;
+  int _waveFeedbackRevision = 0;
   final LibraryVariantRepository? _libraryVariants;
   StreamSubscription<LibraryVariantEvidence>? _waveVariantSubscription;
   LibraryVariantEvidence _waveEvidence = const LibraryVariantEvidence();
@@ -912,9 +913,11 @@ final class PlaybackQueueService {
         mode: _state.selectedWaveMode,
         generatedAt: _clock(),
       );
-      final ranked = await _readWaveCandidates(request);
+      final feedbackRevision = _waveFeedbackRevision;
+      final ranked = await _readWaveCandidates(request, feedbackRevision);
       if (_isDisposed) break;
-      if (!identical(request.filter, _waveGenres) ||
+      if (feedbackRevision != _waveFeedbackRevision ||
+          !identical(request.filter, _waveGenres) ||
           !identical(request.evidence, _waveEvidence) ||
           request.mode != _state.selectedWaveMode) {
         continue;
@@ -936,9 +939,10 @@ final class PlaybackQueueService {
   }
 
   Future<WaveSelectionCandidates> _readWaveCandidates(
-      WaveSelectionRequest request) {
-    if (_pendingWave case (final previous, final result)) {
-      if (identical(previous.evidence, request.evidence) &&
+      WaveSelectionRequest request, int feedbackRevision) {
+    if (_pendingWave case (final previous, final revision, final result)) {
+      if (revision == feedbackRevision &&
+          identical(previous.evidence, request.evidence) &&
           identical(previous.filter, request.filter) &&
           previous.current == request.current &&
           previous.mode == request.mode &&
@@ -948,9 +952,9 @@ final class PlaybackQueueService {
     }
     late final Future<WaveSelectionCandidates> result;
     result = Future.sync(() => _loadWaveCandidates(request)).whenComplete(() {
-      if (identical(_pendingWave?.$2, result)) _pendingWave = null;
+      if (identical(_pendingWave?.$3, result)) _pendingWave = null;
     });
-    _pendingWave = (request, result);
+    _pendingWave = (request, feedbackRevision, result);
     return result;
   }
 
@@ -1807,6 +1811,7 @@ final class PlaybackQueueService {
         try {
           await _trackUserState.toggleFeedback(trackId, feedback,
               updatedAt: now);
+          _waveFeedbackRevision++;
           _invalidateNextPreparation();
           _emit(_state.copyWith(lastError: null));
           final current = _playerService.currentTrack ?? _state.currentTrack;

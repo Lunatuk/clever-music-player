@@ -1,9 +1,9 @@
-import '../domain/models/audio_document_identity.dart';
 import '../domain/models/genre_filter.dart';
 import '../domain/models/models.dart';
 import '../domain/repositories/track_repository.dart';
-import '../library/file_content_hasher.dart';
+import '../domain/repositories/track_user_state_repository.dart';
 import '../library/library_track_variants.dart';
+import 'listening_preferences.dart';
 import 'recommendation_service.dart';
 
 typedef WaveSelectionRequest = ({
@@ -83,13 +83,25 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
       (candidatesByGroup[group] ??= []).add(track);
     }
   }
-  final states = await service.trackUserState.findByTrackIds({
-    for (final track in ungrouped)
+  final availableIds = {
+    for (final track in tracks)
       if (track.id case final id?) id,
-    for (final group in candidatesByGroup.keys)
-      for (final track in group.sourceTracks)
-        if (track.id case final id?) id,
-  });
+  };
+  final repository = service.trackUserState;
+  final states = switch (repository) {
+    final WaveTrackStateRepository wave when filter.active =>
+      await wave.findWaveStates(
+        available: availableIds,
+        candidates: {
+          for (final track in ungrouped)
+            if (track.id case final id?) id,
+          for (final group in candidatesByGroup.keys)
+            for (final track in group.sourceTracks)
+              if (track.id case final id?) id,
+        },
+      ),
+    _ => await repository.findByTrackIds(availableIds),
+  };
   checkActive?.call();
   final recentEvents = await service.playbackEvents.recentEvents(limit: 50);
   checkActive?.call();
@@ -113,6 +125,8 @@ Future<WaveSelectionCandidates> loadWaveCandidates(
   final recommendations = service.recommendFromInput(RecommendationInput(
       tracks: guarded.candidates,
       historyTracks: historyTracks,
+      preferenceTracks: tracks,
+      recordingKey: (track) => _waveRecordingKey(track, groupById),
       userStates: states,
       recentEvents: recentEvents,
       waveMode: request.mode,
@@ -284,12 +298,7 @@ final class _RepeatGuardSignals {
 
 Object _waveRecordingKey(
         Track track, Map<int, LibraryTrackVariants> groupById) =>
-    groupById[track.id]?.identity ??
-    verifiedFileContentKey(track.contentHash,
-        expectedSizeBytes: track.fileSizeBytes) ??
-    audioDocumentIdentity(track.filePath) ??
-    track.id ??
-    track.filePath;
+    groupById[track.id]?.identity ?? recommendationRecordingKey(track);
 
 String? _normalizedMetadataKey(String? value) {
   final normalized = value?.trim().toLowerCase();

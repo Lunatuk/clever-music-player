@@ -375,6 +375,74 @@ void main() {
     expect(byTrack[7]!['skip_penalty'], -8);
   });
 
+  test('other recordings supply bounded artist and genre preferences', () {
+    final now = DateTime(2026);
+    Track track(int id, String artist, String genre) =>
+        _track(id: id, title: 'Track $id', artist: artist, now: now)
+            .copyWith(genre: genre);
+    final liked = track(1, 'Artist A; Artist B', 'рок');
+    final copy = track(2, 'Artist A; Artist B', 'rock');
+    final completed = track(3, 'Artist A', 'jazz');
+    final disliked = track(4, 'Artist C', 'metal');
+    final old = track(5, 'Artist D', 'techno');
+    final others = [
+      track(6, 'artist b', 'rock'),
+      track(7, 'Artist A', 'jazz'),
+      track(8, 'Artist C', 'metal'),
+      track(9, 'Artist D', 'techno'),
+    ];
+    PlaybackEvent outcome(Track source, {int daysAgo = 0}) =>
+        PlaybackEvent.recording(
+          trackId: source.id!,
+          type: PlaybackEventType.completed,
+          occurredAt: now.subtract(Duration(days: daysAgo)),
+          trackDuration: const Duration(minutes: 3),
+          listenedDuration: const Duration(minutes: 2),
+        );
+    final tracks = [liked, copy, completed, disliked, old, ...others];
+    final service = RecommendationService(
+      tracks: _FakeTrackRepository(tracks),
+      trackUserState: const _FakeTrackUserStateRepository({}),
+      playbackEvents: const _FakePlaybackEventRepository(),
+    );
+    Map<int?, Map<String, double>> scoresFor(WaveMode mode) => {
+          for (final candidate
+              in service.recommendFromInput(RecommendationInput(
+            tracks: [liked, disliked, ...others],
+            preferenceTracks: tracks,
+            recordingKey: (track) => track.id == 2 ? 1 : track.id!,
+            recentEvents: [
+              outcome(completed),
+              outcome(disliked),
+              outcome(old, daysAgo: 16)
+            ],
+            userStates: {
+              for (final id in [1, 2])
+                id: TrackUserState(
+                    trackId: id, isFavorite: true, updatedAt: now),
+              4: TrackUserState(trackId: 4, isHidden: true, updatedAt: now),
+            },
+            waveMode: mode,
+            limit: 15,
+            generatedAt: now,
+          )))
+            candidate.track.id: {
+              for (final reason in candidate.reasons)
+                reason.code: reason.weight,
+            }
+        };
+    final balanced = scoresFor(WaveMode.balanced);
+    expect(balanced[6]!['familiar_artist'], 1.5);
+    expect(balanced[6]!['familiar_genre'], 1);
+    expect(balanced[7]!['familiar_artist'], 2.25);
+    expect(balanced[7]!['familiar_genre'], .5);
+    expect(balanced[1]!['familiar_genre'], isNull);
+    expect(balanced[4], isNull);
+    expect(balanced[8]!['familiar_genre'], isNull);
+    expect(balanced[9]!['familiar_artist'], isNull);
+    expect(scoresFor(WaveMode.discovery)[6]!['familiar_artist'], .75);
+  });
+
   test('recent play penalty comes from playback history, not permanent state',
       () async {
     final now = DateTime(2026);

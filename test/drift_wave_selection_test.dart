@@ -62,4 +62,51 @@ void main() {
     expect(changed.recommendations.map((item) => item.track.id),
         isNot(contains(anyOf(1, 2, size))));
   });
+
+  test('Wave preferences use proven recordings and respect the genre filter',
+      () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repositories =
+        DriftRepositories(database, shareDocumentFeedback: true);
+    final now = DateTime.utc(2026);
+    final match = '2:${'b' * 64}';
+    await database.batch((batch) => batch.insertAll(database.tracks, [
+          for (var id = 1; id <= 4; id++)
+            TracksCompanion.insert(
+              id: Value(id),
+              filePath: 'content://test/document/$id',
+              title: Value('Track $id'),
+              artist: Value(id == 4 ? 'Other' : 'Nadia'),
+              genre: Value(id <= 2 ? 'rock' : 'jazz'),
+              addedAt: now,
+              updatedAt: now,
+            ),
+        ]));
+    for (final id in [1, 2]) {
+      await repositories.trackUserState.upsertState(
+          TrackUserState(trackId: id, isFavorite: true, updatedAt: now));
+    }
+    final WaveSelectionRequest request = (
+      filter: const GenreFilter(included: {'jazz'}),
+      evidence: LibraryVariantEvidence(audioMatches: {1: match, 2: match}),
+      current: null,
+      excludedSources: const {},
+      mode: WaveMode.balanced,
+      generatedAt: now,
+    );
+    for (final shareDocumentFeedback in [true, false]) {
+      final ranked = await loadDriftWaveCandidates(database, request,
+          shareDocumentFeedback: shareDocumentFeedback);
+      expect(ranked.recommendations.map((item) => item.track.id), [3, 4]);
+      expect(
+        ranked.recommendations.first.reasons
+            .singleWhere((reason) => reason.code == 'familiar_artist')
+            .weight,
+        1.5,
+      );
+      expect(ranked.recommendations.first.reasons.map((reason) => reason.code),
+          isNot(contains('familiar_genre')));
+    }
+  });
 }

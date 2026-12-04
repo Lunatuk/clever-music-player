@@ -1,6 +1,7 @@
 import '../domain/models/models.dart';
 import '../domain/repositories/repositories.dart';
 import '../library/exact_track_copies.dart';
+import 'listening_preferences.dart';
 
 final class RecommendationService {
   const RecommendationService({
@@ -58,6 +59,32 @@ final class RecommendationService {
           if (track.id != null) track.id!: track,
       },
     );
+    final preferences = ListeningPreferences(
+      input.preferenceTracks ?? input.tracks,
+      recordingKey: input.recordingKey ?? recommendationRecordingKey,
+      includeParentGenres: input.genrePreference.subgenres,
+      evidenceFor: (track) {
+        final state = input.userStates[track.id];
+        if (isExcludedFromRecommendations(state)) return -1;
+        if (state != null && (state.isFavorite || (state.rating ?? 0) >= 4)) {
+          return 1;
+        }
+        final event = history.latestOutcome[track.id];
+        if (event == null ||
+            event.type != PlaybackEventType.completed ||
+            (_listenedFraction(event, event.listenedDuration) ?? 0) < .65) {
+          return 0;
+        }
+        return .5 * _listeningStrength(event, input.generatedAt);
+      },
+    );
+    final (artistWeight, genreWeight) = switch (input.waveMode) {
+      WaveMode.balanced => (3.0, 2.0),
+      WaveMode.discovery => (1.5, 1.5),
+      WaveMode.focus => (3.0, 2.5),
+      WaveMode.favorites => (5.0, 2.5),
+      WaveMode.deepCuts => (2.5, 2.0),
+    };
     final results = <RecommendationResult>[];
 
     for (final track in candidates) {
@@ -66,12 +93,15 @@ final class RecommendationService {
         continue;
       }
 
+      final affinity = preferences.forTrack(track);
       final scored = _scoreTrack(
         track: track,
         state: state,
         history: history,
         waveMode: input.waveMode,
         generatedAt: input.generatedAt,
+        artistTaste: affinity.artist * artistWeight,
+        genreTaste: affinity.genre * genreWeight,
       );
 
       const preference = RecommendationScoreReason(
@@ -105,6 +135,8 @@ final class RecommendationService {
     required _RecommendationHistory history,
     required WaveMode waveMode,
     required DateTime generatedAt,
+    required double artistTaste,
+    required double genreTaste,
   }) {
     final reasons = <RecommendationScoreReason>[
       const RecommendationScoreReason(
@@ -132,6 +164,21 @@ final class RecommendationService {
         'metadata_present',
         'У трека есть метаданные, их можно учитывать при подборе.',
         2,
+      );
+    }
+
+    if (artistTaste > 0) {
+      addReason(
+        'familiar_artist',
+        'Ты уже слушал или оценил другие записи этого исполнителя.',
+        artistTaste,
+      );
+    }
+    if (genreTaste > 0) {
+      addReason(
+        'familiar_genre',
+        'Этот жанр встречается среди понравившихся и прослушанных записей.',
+        genreTaste,
       );
     }
 
@@ -367,19 +414,9 @@ final class RecommendationService {
 
   RecommendationScoreReason? _listeningSignal(
       PlaybackEvent event, Duration listened, DateTime now) {
-    final age = now.difference(event.occurredAt);
-    final strength = age <= const Duration(days: 1)
-        ? 1.0
-        : age <= const Duration(days: 7)
-            ? .5
-            : age <= const Duration(days: 14)
-                ? .25
-                : 0.0;
+    final strength = _listeningStrength(event, now);
     if (strength == 0) return null;
-    final duration = event.trackDuration;
-    final fraction = duration == null || duration <= Duration.zero
-        ? null
-        : listened.inMicroseconds / duration.inMicroseconds;
+    final fraction = _listenedFraction(event, listened);
     if (event.type == PlaybackEventType.completed) {
       if (fraction == null || fraction < .65) return null;
       return RecommendationScoreReason(
@@ -402,6 +439,21 @@ final class RecommendationService {
       weight: (early ? -9 : -3) * strength,
     );
   }
+}
+
+double _listeningStrength(PlaybackEvent event, DateTime now) {
+  final age = now.difference(event.occurredAt);
+  if (age <= const Duration(days: 1)) return 1;
+  if (age <= const Duration(days: 7)) return .5;
+  if (age <= const Duration(days: 14)) return .25;
+  return 0;
+}
+
+double? _listenedFraction(PlaybackEvent event, Duration? listened) {
+  final duration = event.trackDuration;
+  return listened == null || duration == null || duration <= Duration.zero
+      ? null
+      : listened.inMicroseconds / duration.inMicroseconds;
 }
 
 final class _RecommendationHistory {

@@ -704,6 +704,34 @@ void main() {
         requests.where((request) => request.current == original), hasLength(1));
   });
 
+  test('feedback refreshes a Wave selection already in progress', () async {
+    final stale = Completer<Track>();
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    var initialSelections = 0;
+    final recommendation = RecommendationService(
+        tracks: f.repositories.tracks,
+        trackUserState: f.repositories.trackUserState,
+        playbackEvents: f.repositories.playbackEvents);
+    f.waveCandidates = (request) async {
+      final ranked = await loadWaveCandidates(recommendation, request);
+      if (request.current == null && ++initialSelections == 1) {
+        stale.complete(ranked.recommendations.first.track);
+        await release.future;
+      }
+      return ranked;
+    };
+    final starting = f.queue.playSmartNext();
+    final rejected = await stale.future.timeout(const Duration(seconds: 3));
+    await f.queue.toggleDislike(rejected);
+    release.complete();
+    await starting;
+    expect(initialSelections, 2);
+    expect(f.player.currentTrack?.id, isNot(rejected.id));
+  });
+
   test(
       'native completion of outgoing during fade is recorded once and cannot advance queue',
       () async {
